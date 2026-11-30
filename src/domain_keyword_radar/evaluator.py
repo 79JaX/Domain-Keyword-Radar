@@ -8,7 +8,7 @@ import uuid
 from typing import Any, Callable
 
 from .pools import DomainPool
-from .providers import call_serper, fetch_google_autocomplete, normalize_gl
+from .providers import call_serpapi_google, call_serper, fetch_google_autocomplete, normalize_gl
 
 
 def extract_domain(url: str) -> str:
@@ -302,4 +302,76 @@ def run_expansion(
         "drift_count": drift_count,
         "rejected_count": rejected_count,
         "gate_verdict": verdict,
+    }
+
+
+def probe_ads_for_keywords(
+    pool: DomainPool,
+    serpapi_key: str,
+    limit: int = 10,
+    delay_sec: float = 0.2,
+    serpapi_fn: Callable[..., dict[str, Any]] = call_serpapi_google,
+) -> dict[str, Any]:
+    """Fetch Sponsored Ads via SerpApi for top HIGH_FIT keywords and persist evidences."""
+    targets = [
+        k for k in pool.list_keywords(state="HIGH_FIT")
+    ][:limit]
+    if not targets:
+        targets = pool.list_keywords(state="MEDIUM_FIT")[:limit]
+
+    competitor_domains: list[str] = pool.get_meta("competitor_domains", []) or []
+    noise_domains: list[str] = pool.get_meta("noise_domains", []) or []
+
+    run_id = f"ads-{uuid.uuid4().hex[:8]}"
+    pool.start_run(run_id, "multi", "multi")
+
+    api_calls = 0
+    ads_found = 0
+    for kw in targets:
+        kw_id = int(kw["keyword_id"])
+        query = kw["keyword_display"]
+        gl = kw["gl"]
+        hl = kw["hl"]
+
+        payload = serpapi_fn(query=query, api_key=serpapi_key, gl=gl, hl=hl)
+        api_calls += 1
+        snap_id = pool.save_raw_snapshot(run_id, query, gl, hl, payload)
+
+        for idx, ad in enumerate(payload.get("ads", []), start=1):
+            url = (ad.get("link") or "").strip()
+            if not url:
+                continue
+            host = extract_domain(url)
+            is_comp = bool(domain_matches(host, competitor_domains))
+            is_noise = bool(domain_matches(host, noise_domains))
+            pool.add_serp_evidence(
+                snapshot_id=snap_id,
+                keyword_id=kw_id,
+                result_type="ad",
+                position=ad.get("position", idx),
+                domain=host,
+                url=url,
+                title=(ad.get("title") or "").strip(),
+                snippet=(ad.get("description") or ad.get("snippet") or "").strip(),
+                is_competitor=is_comp,
+                is_noise=is_noise,
+            )
+            ads_found += 1
+        pool.conn.commit()
+        if delay_sec > 0:
+            time.sleep(delay_sec)
+
+    pool.finish_run(
+        run_id=run_id,
+        api_calls=api_calls,
+        discovered_count=0,
+        high_fit_count=0,
+        drift_count=0,
+        rejected_count=0,
+        gate_verdict="ADS_PROBED",
+    )
+    return {
+        "run_id": run_id,
+        "keywords_probed": api_calls,
+        "ads_found": ads_found,
     }

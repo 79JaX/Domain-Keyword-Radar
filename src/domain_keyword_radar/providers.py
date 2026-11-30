@@ -12,6 +12,7 @@ from typing import Any
 
 
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
+SERPAPI_SEARCH_URL = "https://serpapi.com/search.json"
 GOOGLE_SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
 
 
@@ -83,6 +84,37 @@ def call_serper(
         raise RuntimeError(f"Serper HTTP {exc.code} for '{query}': {body}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Network error for '{query}': {exc.reason}") from exc
+
+
+def call_serpapi_google(
+    query: str,
+    api_key: str,
+    gl: str = "us",
+    hl: str = "en",
+    timeout: int = 25,
+) -> dict[str, Any]:
+    """Call SerpApi Google Search endpoint to capture Sponsored Ads + organic SERP."""
+    params = urllib.parse.urlencode(
+        {
+            "engine": "google",
+            "q": query,
+            "gl": normalize_gl(gl),
+            "hl": hl,
+            "api_key": api_key.strip(),
+        }
+    )
+    req = urllib.request.Request(
+        f"{SERPAPI_SEARCH_URL}?{params}",
+        headers={"User-Agent": "DomainKeywordRadar/0.1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"SerpApi HTTP {exc.code} for '{query}': {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"SerpApi network error for '{query}': {exc.reason}") from exc
 
 
 def fetch_google_autocomplete(

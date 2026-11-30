@@ -19,6 +19,7 @@ from domain_keyword_radar.doc_parser import (  # noqa: E402
 from domain_keyword_radar.evaluator import (  # noqa: E402
     compute_gate_verdict,
     evaluate_serp_payload,
+    probe_ads_for_keywords,
     run_expansion,
 )
 from domain_keyword_radar.pools import DomainPool  # noqa: E402
@@ -165,6 +166,34 @@ class DomainRadarTests(unittest.TestCase):
                 self.assertIn("Test 3D", content)
                 self.assertIn("image to 3d model ai", content)
                 self.assertIn("Google Ads", content)
+            finally:
+                pool.close()
+
+    def test_probe_ads_stores_ad_evidences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "ads.db")
+            pool = DomainPool(db_path)
+            try:
+                pool.set_meta("competitor_domains", ["meshy.ai"])
+                pool.ensure_scenario("core")
+                pool.start_run("r0", "us", "en")
+                pool.upsert_keyword("image to 3d model ai", "core", "seed", "r0", initial_state="HIGH_FIT")
+                res = probe_ads_for_keywords(
+                    pool=pool,
+                    serpapi_key="dummy",
+                    limit=5,
+                    delay_sec=0.0,
+                    serpapi_fn=lambda **_: {
+                        "ads": [{"position": 1, "title": "Meshy AI 3D", "link": "https://www.meshy.ai/ads"}]
+                    },
+                )
+                self.assertEqual(res["ads_found"], 1)
+                ad_rows = pool.conn.execute(
+                    "SELECT result_type, domain, is_competitor FROM serp_evidences WHERE result_type='ad'"
+                ).fetchall()
+                self.assertEqual(len(ad_rows), 1)
+                self.assertEqual(ad_rows[0]["domain"], "meshy.ai")
+                self.assertEqual(ad_rows[0]["is_competitor"], 1)
             finally:
                 pool.close()
 

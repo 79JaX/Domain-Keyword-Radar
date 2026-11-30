@@ -18,7 +18,7 @@ from .doc_parser import (
     decompose_doc_with_llm,
     load_product_document,
 )
-from .evaluator import match_negative_rule, matches_include_terms, run_expansion
+from .evaluator import match_negative_rule, matches_include_terms, probe_ads_for_keywords, run_expansion
 from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
@@ -495,6 +495,33 @@ def cmd_probe_markets(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_probe_ads(args: argparse.Namespace) -> None:
+    env_vars: dict[str, str] = {}
+    for candidate in (".env", "serpapi.env", args.env_file):
+        if candidate and os.path.exists(candidate):
+            env_vars.update(load_env_dict(candidate))
+    serpapi_key = (
+        args.api_key.strip()
+        or os.environ.get("SERPAPI_API_KEY", "").strip()
+        or env_vars.get("SERPAPI_API_KEY", "").strip()
+    )
+    if not serpapi_key:
+        raise SystemExit(
+            "Missing SERPAPI_API_KEY. Add SERPAPI_API_KEY=... to .env, pass --env-file, or pass --api-key."
+        )
+    pool = DomainPool(args.db)
+    try:
+        res = probe_ads_for_keywords(
+            pool=pool,
+            serpapi_key=serpapi_key,
+            limit=args.limit,
+            delay_sec=args.delay,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any]:
     pool = DomainPool(db_path)
     try:
@@ -714,6 +741,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_mkt.add_argument("--env-file", default="serperkey.env")
     p_mkt.add_argument("--api-key", default="")
     p_mkt.set_defaults(func=cmd_probe_markets)
+
+    p_ads = sub.add_parser("probe-ads", help="Fetch Google Sponsored Ads via SerpApi for top HIGH_FIT keywords")
+    p_ads.add_argument("--db", required=True)
+    p_ads.add_argument("--env-file", default=".env")
+    p_ads.add_argument("--api-key", default="")
+    p_ads.add_argument("--limit", type=int, default=10)
+    p_ads.add_argument("--delay", type=float, default=0.2)
+    p_ads.set_defaults(func=cmd_probe_ads)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),
