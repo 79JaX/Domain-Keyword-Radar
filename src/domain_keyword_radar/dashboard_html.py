@@ -28,27 +28,48 @@ def _fetch_keyword_evidences(pool: DomainPool) -> dict[int, list[dict[str, Any]]
     return grouped
 
 
+def _close_variant_key(text: str) -> str:
+    """Normalize case and simple English plurals so Google Ads close variants deduplicate cleanly."""
+    tokens = []
+    for tok in text.lower().strip().split():
+        if len(tok) > 4 and tok.endswith("s") and not tok.endswith("ss"):
+            tok = tok[:-1]
+        tokens.append(tok)
+    return " ".join(tokens)
+
+
 def _build_ad_recommendations(
     keywords: list[dict[str, Any]], rules: list[dict[str, Any]]
 ) -> tuple[dict[tuple[str, str], list[dict[str, str]]], list[str]]:
     """Group commercial keywords by (gl, scenario) and compile negative keyword list."""
     ad_groups: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+    seen_variants: dict[tuple[str, str], set[str]] = defaultdict(set)
     soft_c_noise = ("free", "no sign up", "reddit", "open source", "local", "gratis", "kostenlos", "無料")
+    question_prefixes = ("what ", "how ", "why ", "can ", "is ", "are ", "which ")
 
     for kw in keywords:
         if kw["state"] not in {"HIGH_FIT", "MEDIUM_FIT"}:
             continue
-        text = kw["keyword_display"]
+        text = kw["keyword_display"].strip()
         lower = text.lower()
         if any(tok in lower for tok in soft_c_noise):
+            continue
+        if text.endswith("?") or lower.startswith(question_prefixes):
             continue
         word_count = len(text.split())
         if word_count > 5 and kw["source_type"] == "seed":
             continue
+
+        group_key = (kw["gl"].upper(), kw["scenario_id"])
+        variant_key = _close_variant_key(text)
+        if variant_key in seen_variants[group_key]:
+            continue
+        seen_variants[group_key].add(variant_key)
+
         match_type = "[Exact]" if kw["state"] == "HIGH_FIT" and word_count <= 4 else '"Phrase"'
-        ad_groups[(kw["gl"].upper(), kw["scenario_id"])].append(
+        ad_groups[group_key].append(
             {
-                "keyword": text,
+                "keyword": lower,
                 "state": kw["state"],
                 "match_type": match_type,
                 "volume": "UNKNOWN" if kw["search_volume"] is None else str(kw["search_volume"]),

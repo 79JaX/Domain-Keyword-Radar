@@ -240,6 +240,19 @@ class DomainRadarTests(unittest.TestCase):
         self.assertGreater(s1, s2)
         self.assertGreater(s2, s3)
 
+    def test_ad_recommendations_dedup_close_variants_and_questions(self) -> None:
+        from domain_keyword_radar.dashboard_html import _build_ad_recommendations
+
+        kws = [
+            {"keyword_display": "commercial cleaning robot for sale", "state": "HIGH_FIT", "source_type": "relatedSearches", "gl": "us", "scenario_id": "s1", "search_volume": None},
+            {"keyword_display": "Commercial cleaning robots for sale", "state": "HIGH_FIT", "source_type": "autocomplete", "gl": "us", "scenario_id": "s1", "search_volume": None},
+            {"keyword_display": "What is an autonomous floor scrubber?", "state": "HIGH_FIT", "source_type": "peopleAlsoAsk", "gl": "us", "scenario_id": "s1", "search_volume": None},
+        ]
+        groups, _ = _build_ad_recommendations(kws, [])
+        items = groups[("US", "s1")]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["keyword"], "commercial cleaning robot for sale")
+
 
 if __name__ == "__main__":
     unittest.main()
