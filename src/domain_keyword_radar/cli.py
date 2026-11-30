@@ -88,8 +88,18 @@ def cmd_init(args: argparse.Namespace) -> None:
         hl = cfg.get("hl", "en")
         pool.start_run(run_id, gl, hl)
 
+        raw_scenarios = cfg.get("scenarios", {})
+        if isinstance(raw_scenarios, list):
+            norm_scenarios: dict[str, list[str]] = {}
+            for idx, entry in enumerate(raw_scenarios, start=1):
+                if isinstance(entry, dict):
+                    sid = str(entry.get("scenario_id") or entry.get("name") or entry.get("id") or f"scenario_{idx}")
+                    s_list = entry.get("seeds") or entry.get("keywords") or entry.get("queries") or []
+                    norm_scenarios[sid] = [str(s) for s in s_list if str(s).strip()]
+            raw_scenarios = norm_scenarios
+
         seeded = 0
-        for scenario_id, seeds in cfg.get("scenarios", {}).items():
+        for scenario_id, seeds in raw_scenarios.items():
             pool.ensure_scenario(scenario_id)
             for seed in seeds:
                 _, is_new = pool.upsert_keyword(
@@ -658,8 +668,18 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
         hl = cfg.get("hl", "en")
         pool.start_run(run_id, gl, hl)
 
+        raw_scenarios = cfg.get("scenarios", {})
+        if isinstance(raw_scenarios, list):
+            norm_scenarios: dict[str, list[str]] = {}
+            for idx, entry in enumerate(raw_scenarios, start=1):
+                if isinstance(entry, dict):
+                    sid = str(entry.get("scenario_id") or entry.get("name") or entry.get("id") or f"scenario_{idx}")
+                    s_list = entry.get("seeds") or entry.get("keywords") or entry.get("queries") or []
+                    norm_scenarios[sid] = [str(s) for s in s_list if str(s).strip()]
+            raw_scenarios = norm_scenarios
+
         seeded = 0
-        for scenario_id, seeds in cfg.get("scenarios", {}).items():
+        for scenario_id, seeds in raw_scenarios.items():
             pool.ensure_scenario(scenario_id)
             for seed in seeds:
                 _, is_new = pool.upsert_keyword(
