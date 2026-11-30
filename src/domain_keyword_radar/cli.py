@@ -819,8 +819,28 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
             delay_sec=args.delay,
         )
         market_summary = []
+        top_market_expansions = []
         if not getattr(args, "skip_markets", False):
             market_summary = probe_markets(pool=pool, api_key=api_key)
+            top_n = max(0, int(getattr(args, "top_markets", 3)))
+            primary_gl = (args.gl or pool.get_meta("gl", "us") or "us").lower()
+            ranked_markets = sorted(
+                [m for m in market_summary if m.get("gl", "").lower() != primary_gl],
+                key=lambda m: float(m.get("market_score", 0.0)),
+                reverse=True,
+            )[:top_n]
+            for m in ranked_markets:
+                m_exp = run_expansion(
+                    pool=pool,
+                    api_key=api_key,
+                    gl=m["gl"],
+                    hl=m["hl"],
+                    rounds=2,
+                    max_calls=12,
+                    use_autocomplete=args.use_autocomplete,
+                    delay_sec=args.delay,
+                )
+                top_market_expansions.append({"gl": m["gl"], "hl": m["hl"], **m_exp})
 
         ads_summary: dict[str, Any] = {"skipped": "no SERPAPI_API_KEY"}
         env_vars: dict[str, str] = {}
@@ -844,6 +864,7 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
                 "init": init_summary,
                 "expand": expand_summary,
                 "markets_probed": len(market_summary),
+                "top_market_expansions": top_market_expansions,
                 "ads_probe": ads_summary,
             },
             ensure_ascii=False,
@@ -958,8 +979,9 @@ def build_parser() -> argparse.ArgumentParser:
             p_doc.add_argument("--out-dir", required=True)
             p_doc.add_argument("--env-file", default="serperkey.env")
             p_doc.add_argument("--api-key", default="")
-            p_doc.add_argument("--rounds", type=int, default=2)
-            p_doc.add_argument("--max-calls", type=int, default=25)
+            p_doc.add_argument("--rounds", type=int, default=3)
+            p_doc.add_argument("--max-calls", type=int, default=40)
+            p_doc.add_argument("--top-markets", type=int, default=3)
             p_doc.add_argument("--use-autocomplete", action="store_true")
             p_doc.add_argument("--skip-markets", action="store_true")
             p_doc.add_argument("--skip-ads", action="store_true")

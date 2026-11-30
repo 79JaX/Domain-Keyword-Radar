@@ -32,6 +32,25 @@ BUILTIN_AD_SAFETY_RULES: list[tuple[str, str, str]] = [
     ("for home", "NEG_CONSUMER_HOME", "Consumer home use noise"),
 ]
 
+COMMERCIAL_INTENT_MODIFIERS: dict[str, tuple[str, ...]] = {
+    "en": ("price", "cost", "commercial", "for business", "alternative"),
+    "de": ("preis", "kaufen", "gewerblich"),
+    "fr": ("prix", "professionnel", "achat"),
+    "ja": ("価格", "業務用"),
+}
+
+
+def generate_commercial_intent_variants(query: str, hl: str = "en") -> list[str]:
+    """Generate B2B commercial-intent variants for a verified HIGH_FIT query."""
+    cleaned = " ".join(query.strip().split())
+    if not cleaned or len(cleaned.split()) > 4 or is_informational_question(cleaned):
+        return []
+    lower = cleaned.lower()
+    mods = COMMERCIAL_INTENT_MODIFIERS.get(hl.lower(), COMMERCIAL_INTENT_MODIFIERS["en"])
+    if any(m in lower for m in mods):
+        return []
+    return [f"{cleaned} {m}" for m in mods]
+
 GEO_COUNTRY_MARKERS: dict[str, tuple[str, ...]] = {
     "us": ("usa", "united states", "america"),
     "gb": ("uk", "united kingdom", "britain"),
@@ -402,7 +421,7 @@ def run_expansion(
     for round_idx in range(1, rounds + 1):
         if api_calls >= max_calls:
             break
-        frontier = pool.fetch_frontier(limit=max_calls - api_calls)
+        frontier = pool.fetch_frontier(limit=max_calls - api_calls, gl=norm_gl)
         if not frontier:
             break
 
@@ -513,6 +532,9 @@ def run_expansion(
                 register_candidate(
                     (ad.get("title") or ""), scenario_id, "ad_title", query, round_idx
                 )
+            if state == "HIGH_FIT" and not comp_brand:
+                for variant in generate_commercial_intent_variants(query, hl=hl):
+                    register_candidate(variant, scenario_id, "intent_matrix", query, round_idx)
 
     verdict = compute_gate_verdict(verified_count, high_fit_count, drift_count)
     pool.finish_run(

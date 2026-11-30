@@ -423,20 +423,22 @@ class DomainPool:
             ),
         )
 
-    def fetch_frontier(self, limit: int = 100) -> list[dict[str, Any]]:
+    def fetch_frontier(self, limit: int = 100, gl: str = "") -> list[dict[str, Any]]:
         """Return DISCOVERED keywords interleaved round-robin across scenarios."""
+        gl_clause = "AND gl = ?" if gl else ""
+        params: tuple[Any, ...] = (gl, max(limit * 4, 200)) if gl else (max(limit * 4, 200),)
         rows = self.conn.execute(
-            """
+            f"""
             SELECT keyword_id, keyword_display, scenario_id, source_type, gl, hl
             FROM keywords
-            WHERE state = 'DISCOVERED'
+            WHERE state = 'DISCOVERED' {gl_clause}
             ORDER BY
                 CASE WHEN keyword_display LIKE '%?' THEN 1 ELSE 0 END,
                 LENGTH(keyword_display) ASC,
                 keyword_id ASC
             LIMIT ?
             """,
-            (max(limit * 4, 200),),
+            params,
         ).fetchall()
         buckets: dict[str, list[dict[str, Any]]] = {}
         for r in rows:

@@ -354,6 +354,26 @@ class DomainRadarTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_commercial_intent_matrix_and_gl_frontier(self) -> None:
+        from domain_keyword_radar.evaluator import generate_commercial_intent_variants
+
+        variants = generate_commercial_intent_variants("handheld lidar scanner", hl="en")
+        self.assertIn("handheld lidar scanner price", variants)
+        self.assertIn("handheld lidar scanner commercial", variants)
+        self.assertEqual(generate_commercial_intent_variants("handheld lidar scanner price", hl="en"), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = DomainPool(os.path.join(tmp, "gl.db"))
+            try:
+                pool.ensure_scenario("s1")
+                pool.start_run("r1", "us", "en")
+                pool.upsert_keyword("us term", "s1", "seed", "r1", gl="us", hl="en")
+                pool.upsert_keyword("de term", "s1", "seed", "r1", gl="de", hl="de")
+                de_only = pool.fetch_frontier(limit=10, gl="de")
+                self.assertEqual([r["keyword_display"] for r in de_only], ["de term"])
+            finally:
+                pool.close()
+
 
 if __name__ == "__main__":
     unittest.main()
