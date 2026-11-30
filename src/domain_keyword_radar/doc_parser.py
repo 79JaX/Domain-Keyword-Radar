@@ -220,6 +220,7 @@ def decompose_doc_with_llm(
             ],
             "temperature": 0.2,
             "max_tokens": 8192,
+            "response_format": {"type": "json_object"},
         }
     ).encode("utf-8")
     endpoint = base_url.rstrip("/") + "/chat/completions"
