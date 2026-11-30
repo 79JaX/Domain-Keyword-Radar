@@ -127,36 +127,69 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         for c in competitors[:12]
     )
 
-    # 3. Keyword & Evidence Rows
+    # 3. Keyword & Evidence Rows (explicitly separating Ads vs Organic + Round depth)
     kw_table_rows = []
+    ad_total_hits = 0
+    organic_total_hits = 0
+    expansion_tree: dict[str, list[str]] = defaultdict(list)
+
     for k in keywords:
         kw_id = int(k["keyword_id"])
-        evs = evidences_by_kw.get(kw_id, [])[:3]
-        ev_parts = [f"<span class='pill'>{_esc(k['source_type'])}</span>"]
-        if k["parent_keyword"]:
-            ev_parts.append(f"<span class='muted'> ← {_esc(k['parent_keyword'])}</span>")
-        if k["last_snapshot_id"]:
-            ev_parts.append(f" <span class='pill'>Snap #{k['last_snapshot_id']}</span>")
-        for ev in evs:
-            badge = "comp" if ev["is_competitor"] else ("noise" if ev["is_noise"] else "org")
-            label = ev["domain"] or ev["url"][:32]
-            ev_parts.append(
-                f"<div class='ev-link'><span class='badge {badge}'>{_esc(label)}</span> "
-                f"<a href='{_esc(ev['url'])}' target='_blank' rel='noopener'>{_esc((ev['title'] or ev['url'])[:56])}</a></div>"
+        round_num = int(k.get("round_num", 0) or 0)
+        if k["parent_keyword"] and k["state"] != "REJECTED":
+            expansion_tree[k["parent_keyword"]].append(
+                f"{k['keyword_display']} (R{round_num} · {k['state']})"
             )
+
+        evs = evidences_by_kw.get(kw_id, [])
+        ad_evs = [e for e in evs if e["result_type"] == "ad"]
+        org_evs = [e for e in evs if e["result_type"] != "ad"][:3]
+        ad_total_hits += len(ad_evs)
+        organic_total_hits += len(org_evs)
+
+        ad_html = (
+            "".join(
+                f"<div class='ev-link'><span class='badge ad'>广告 #{e.get('position') or '-'}</span> "
+                f"<a href='{_esc(e['url'])}' target='_blank' rel='noopener'>{_esc((e['title'] or e['url'])[:46])}</a></div>"
+                for e in ad_evs[:3]
+            )
+            if ad_evs
+            else "<span class='muted'>无广告 / 未返回</span>"
+        )
+
+        org_parts = [f"<span class='pill'>{_esc(k['source_type'])}</span>"]
+        if k["parent_keyword"]:
+            org_parts.append(f"<span class='muted'> ← {_esc(k['parent_keyword'])}</span>")
+        for ev in org_evs:
+            badge = "comp" if ev["is_competitor"] else ("noise" if ev["is_noise"] else "org")
+            label = ev["domain"] or ev["url"][:28]
+            org_parts.append(
+                f"<div class='ev-link'><span class='badge {badge}'>{_esc(label)}</span> "
+                f"<a href='{_esc(ev['url'])}' target='_blank' rel='noopener'>{_esc((ev['title'] or ev['url'])[:48])}</a></div>"
+            )
+
         vol = "UNKNOWN" if k["search_volume"] is None else str(k["search_volume"])
         cpc = "UNKNOWN" if k["cpc_micros"] is None else f"${k['cpc_micros']/1_000_000:.2f}"
         rule_html = f"<div class='muted'>{_esc(k['rule_code'])}</div>" if k["rule_code"] else ""
+        has_ad_flag = "1" if ad_evs else "0"
         kw_table_rows.append(
-            f"<tr data-state='{_esc(k['state'])}' data-gl='{_esc(k['gl'].upper())}'>"
+            f"<tr data-state='{_esc(k['state'])}' data-gl='{_esc(k['gl'].upper())}' "
+            f"data-round='{round_num}' data-has-ad='{has_ad_flag}'>"
             f"<td><strong>{_esc(k['keyword_display'])}</strong></td>"
-            f"<td><span class='pill'>{_esc(k['gl'].upper())}/{_esc(k['hl'])}</span></td>"
-            f"<td><code>{_esc(k['scenario_id'])}</code></td>"
+            f"<td><span class='pill'>R{round_num}</span> <span class='pill'>{_esc(k['gl'].upper())}</span></td>"
             f"<td><span class='state state-{_esc(k['state'])}'>{_esc(k['state'])}</span>{rule_html}</td>"
-            f"<td>{''.join(ev_parts)}</td>"
+            f"<td>{ad_html}</td>"
+            f"<td>{''.join(org_parts)}</td>"
             f"<td class='num'>{vol} / {cpc}</td>"
             f"</tr>"
         )
+
+    tree_cards = "".join(
+        f"<div class='arch-item'><div class='arch-title'>种子/父词：{_esc(parent)}</div>"
+        f"<div class='muted'>扩出 {len(children)} 个词：{'、'.join(_esc(c) for c in children[:6])}"
+        f"{' ...' if len(children) > 6 else ''}</div></div>"
+        for parent, children in list(expansion_tree.items())[:9]
+    )
 
     gl_options = "".join(f"<option value='{_esc(g)}'>{_esc(g)}</option>" for g in country_codes)
 
@@ -258,6 +291,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .pill {{ display:inline-block; background:#f1f5f9; color:#334155; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }}
   .badge,.state {{ display:inline-block; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:600; }}
   .badge.comp {{ background:#dcfce7; color:#15803d; }}
+  .badge.ad {{ background:#fef3c7; color:#b45309; }}
   .badge.noise {{ background:#fee2e2; color:#b91c1c; }}
   .badge.org {{ background:#f1f5f9; color:#475569; }}
   .ev-link {{ margin-top:3px; font-size:12px; }}
@@ -308,13 +342,13 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 
   <section id="tab-model" class="panel">
     <div class="card">
-      <h2>产品领域模型蓝图 (Product Domain Model)</h2>
-      <p class="muted">定位：{_esc(arch.get('positioning', product_name))}</p>
+      <h2>什么是这个产品的“领域模型”？（用大白话说清楚）</h2>
+      <p class="muted">一句话：<strong>把产品说明书翻译成“客户会搜什么词 + 哪些词千万别投 + 谁在抢这些词”</strong>，每跑一轮就把经验沉淀下来，下次不再踩坑。</p>
       <div class="grid-2">
-        <div><h3>核心能力 → 痛点 → 交付物</h3><div class="grid-3">{cap_cards or '<p class="muted">暂无架构配置</p>'}</div></div>
-        <div><h3>目标买家画像与诉求</h3><div class="grid-3">{persona_cards or '<p class="muted">暂无画像配置</p>'}</div></div>
+        <div><h3>1) 产品功能 → 客户痛点 → 输出什么</h3><div class="grid-3">{cap_cards or '<p class="muted">暂无架构配置</p>'}</div></div>
+        <div><h3>2) 谁是买单的人（目标受众）</h3><div class="grid-3">{persona_cards or '<p class="muted">暂无画像配置</p>'}</div></div>
       </div>
-      <div style="margin-top:18px"><h3>搜索意图分层与否定边界</h3><div class="grid-2">{intent_cards or '<p class="muted">暂无分层配置</p>'}</div></div>
+      <div style="margin-top:18px"><h3>3) 一层层扩词路径示例（种子词 → 扩出的真实词）</h3><div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示种子词到 Round 1/2 的扩词树</p>'}</div></div>
     </div>
     <div class="grid-2">
       <div class="card"><h3>同赛道竞品 SERP 占领分布</h3>{comp_bars or '<p class="muted">暂无竞品数据</p>'}</div>
@@ -330,21 +364,33 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   </section>
 
   <section id="tab-kw" class="panel card">
-    <h2>全量关键词池与 Google 检索证据链</h2>
+    <h2>全量关键词池：层级扩词 × 广告位 × 实际自然检索结果</h2>
+    <p class="muted">本库累计记录：广告位结果 <b>{ad_total_hits}</b> 条 · 自然检索结果 <b>{organic_total_hits}</b> 条（注：Serper 标准接口对部分长尾词可能不返回广告位，显示为“无广告 / 未返回”）。</p>
     <div class="filters">
       <input id="qFilter" placeholder="搜索关键词 / 竞品域名..." oninput="filterRows()">
       <select id="gFilter" onchange="filterRows()"><option value="">全部国家</option>{gl_options}</select>
+      <select id="rFilter" onchange="filterRows()">
+        <option value="">全部层级</option>
+        <option value="0">Round 0 (初始种子)</option>
+        <option value="1">Round 1 (第1层扩词)</option>
+        <option value="2">Round 2 (第2层扩词)</option>
+      </select>
+      <select id="adFilter" onchange="filterRows()">
+        <option value="">广告 + 自然全部</option>
+        <option value="1">仅看有广告的词</option>
+        <option value="0">仅看无广告的词</option>
+      </select>
       <select id="sFilter" onchange="filterRows()">
         <option value="">全部状态</option>
-        <option value="HIGH_FIT">HIGH_FIT</option>
-        <option value="MEDIUM_FIT">MEDIUM_FIT</option>
-        <option value="DISCOVERED">DISCOVERED</option>
-        <option value="DRIFT_RISK">DRIFT_RISK</option>
-        <option value="REJECTED">REJECTED</option>
+        <option value="HIGH_FIT">HIGH_FIT (命中竞品)</option>
+        <option value="MEDIUM_FIT">MEDIUM_FIT (待观察)</option>
+        <option value="DISCOVERED">DISCOVERED (新扩出)</option>
+        <option value="DRIFT_RISK">DRIFT_RISK (跑偏)</option>
+        <option value="REJECTED">REJECTED (已拦截)</option>
       </select>
     </div>
     <table id="kwTable">
-      <thead><tr><th>关键词</th><th>国家</th><th>场景</th><th>状态</th><th>真实来源 &amp; SERP 竞品证据</th><th>月搜索量 / CPC</th></tr></thead>
+      <thead><tr><th>关键词</th><th>层级 / 国家</th><th>状态</th><th>赞助商广告 (Ads)</th><th>实际自然检索 (Organic &amp; 来源)</th><th>月搜索量 / CPC</th></tr></thead>
       <tbody>{''.join(kw_table_rows)}</tbody>
     </table>
   </section>
@@ -391,12 +437,16 @@ function showTab(id, btn) {{
 function filterRows() {{
   const q = document.getElementById('qFilter').value.toLowerCase();
   const g = document.getElementById('gFilter').value;
+  const r = document.getElementById('rFilter').value;
+  const ad = document.getElementById('adFilter').value;
   const s = document.getElementById('sFilter').value;
   document.querySelectorAll('#kwTable tbody tr').forEach(tr => {{
     const text = tr.innerText.toLowerCase();
     const gl = tr.getAttribute('data-gl');
+    const rd = tr.getAttribute('data-round');
+    const hasAd = tr.getAttribute('data-has-ad');
     const st = tr.getAttribute('data-state');
-    tr.style.display = ((!q || text.includes(q)) && (!g || gl === g) && (!s || st === s)) ? '' : 'none';
+    tr.style.display = ((!q || text.includes(q)) && (!g || gl === g) && (!r || rd === r) && (!ad || hasAd === ad) && (!s || st === s)) ? '' : 'none';
   }});
 }}
 function copyText(btn) {{

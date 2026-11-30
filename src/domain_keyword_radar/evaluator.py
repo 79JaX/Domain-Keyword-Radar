@@ -142,6 +142,7 @@ def run_expansion(
         scenario_id: str,
         source_type: str,
         parent_query: str,
+        round_num: int,
     ) -> None:
         nonlocal discovered_count, rejected_count
         cleaned = " ".join(cand.strip().split())
@@ -157,6 +158,7 @@ def run_expansion(
                 source_type=source_type,
                 run_id=run_id,
                 parent_keyword=parent_query,
+                round_num=round_num,
                 gl=norm_gl,
                 hl=hl,
                 initial_state="REJECTED",
@@ -174,6 +176,7 @@ def run_expansion(
                 source_type=source_type,
                 run_id=run_id,
                 parent_keyword=parent_query,
+                round_num=round_num,
                 gl=norm_gl,
                 hl=hl,
                 initial_state="REJECTED",
@@ -190,6 +193,7 @@ def run_expansion(
             source_type=source_type,
             run_id=run_id,
             parent_keyword=parent_query,
+            round_num=round_num,
             gl=norm_gl,
             hl=hl,
             initial_state="DISCOVERED",
@@ -197,7 +201,7 @@ def run_expansion(
         if is_new:
             discovered_count += 1
 
-    for _round_idx in range(1, rounds + 1):
+    for round_idx in range(1, rounds + 1):
         if api_calls >= max_calls:
             break
         frontier = pool.fetch_frontier(limit=max_calls - api_calls)
@@ -261,19 +265,19 @@ def run_expansion(
 
             if use_autocomplete:
                 for ac in autocomplete_fn(query=query, gl=norm_gl, hl=hl):
-                    register_candidate(ac, scenario_id, "autocomplete", query)
+                    register_candidate(ac, scenario_id, "autocomplete", query, round_idx)
 
             for rel in payload.get("relatedSearches", []):
                 register_candidate(
-                    (rel.get("query") or ""), scenario_id, "relatedSearches", query
+                    (rel.get("query") or ""), scenario_id, "relatedSearches", query, round_idx
                 )
             for paa in payload.get("peopleAlsoAsk", []):
                 register_candidate(
-                    (paa.get("question") or ""), scenario_id, "peopleAlsoAsk", query
+                    (paa.get("question") or ""), scenario_id, "peopleAlsoAsk", query, round_idx
                 )
             for ad in payload.get("ads", []):
                 register_candidate(
-                    (ad.get("title") or ""), scenario_id, "ad_title", query
+                    (ad.get("title") or ""), scenario_id, "ad_title", query, round_idx
                 )
 
             if delay_sec > 0:

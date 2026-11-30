@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS keywords (
     state TEXT NOT NULL CHECK (state IN ('DISCOVERED', 'HIGH_FIT', 'MEDIUM_FIT', 'DRIFT_RISK', 'REJECTED')),
     source_type TEXT NOT NULL,
     parent_keyword TEXT NOT NULL DEFAULT '',
+    round_num INTEGER NOT NULL DEFAULT 0,
     gl TEXT NOT NULL DEFAULT 'us',
     hl TEXT NOT NULL DEFAULT 'en',
     search_volume INTEGER DEFAULT NULL,
@@ -161,6 +162,10 @@ class DomainPool:
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_SQL)
+        # Lightweight migration for existing DBs without round_num
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(keywords)").fetchall()}
+        if "round_num" not in cols:
+            self.conn.execute("ALTER TABLE keywords ADD COLUMN round_num INTEGER NOT NULL DEFAULT 0")
         self.conn.commit()
 
     def close(self) -> None:
@@ -278,6 +283,7 @@ class DomainPool:
         source_type: str,
         run_id: str,
         parent_keyword: str = "",
+        round_num: int = 0,
         gl: str = "us",
         hl: str = "en",
         initial_state: str = "DISCOVERED",
@@ -299,8 +305,8 @@ class DomainPool:
             """
             INSERT INTO keywords(
                 keyword_norm, keyword_display, scenario_id, state, source_type,
-                parent_keyword, gl, hl, rule_code, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                parent_keyword, round_num, gl, hl, rule_code, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 norm,
@@ -309,6 +315,7 @@ class DomainPool:
                 initial_state,
                 source_type,
                 parent_keyword,
+                round_num,
                 gl,
                 hl,
                 rule_code,
