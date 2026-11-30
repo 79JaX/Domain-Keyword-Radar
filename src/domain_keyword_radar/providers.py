@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import csv
+import http.client
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,14 +78,19 @@ def call_serper(
         },
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Serper HTTP {exc.code} for '{query}': {body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Network error for '{query}': {exc.reason}") from exc
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Serper HTTP {exc.code} for '{query}': {body}") from exc
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+            if attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Network error for '{query}': {exc}") from exc
+    raise RuntimeError(f"Serper failed for '{query}'")
 
 
 DEFAULT_AD_LOCATIONS = {
@@ -123,14 +130,19 @@ def call_serpapi_google(
         f"{SERPAPI_SEARCH_URL}?{params}",
         headers={"User-Agent": "DomainKeywordRadar/0.1"},
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"SerpApi HTTP {exc.code} for '{query}': {body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"SerpApi network error for '{query}': {exc.reason}") from exc
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"SerpApi HTTP {exc.code} for '{query}': {body}") from exc
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+            if attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise RuntimeError(f"SerpApi network error for '{query}': {exc}") from exc
+    raise RuntimeError(f"SerpApi failed for '{query}'")
 
 
 def fetch_google_autocomplete(
