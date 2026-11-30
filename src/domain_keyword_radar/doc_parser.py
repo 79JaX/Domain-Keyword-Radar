@@ -207,6 +207,7 @@ def decompose_doc_with_llm(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
+            "response_format": {"type": "json_object"},
             "temperature": 0.2,
             "max_tokens": 4096,
         }
@@ -229,6 +230,10 @@ def decompose_doc_with_llm(
         raise RuntimeError(f"LLM HTTP {exc.code} at {endpoint} (model={model}): {body}") from exc
     content = data["choices"][0]["message"]["content"].strip()
     content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S)
+    start = content.find("{")
+    end = content.rfind("}")
+    if start != -1 and end > start:
+        content = content[start : end + 1]
     return json.loads(content)
 
 
