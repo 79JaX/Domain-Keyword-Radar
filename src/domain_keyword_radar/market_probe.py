@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import uuid
 from typing import Any, Callable
 
@@ -123,15 +124,34 @@ def probe_markets(
     relevance_terms: list[str] = pool.get_meta("competitor_relevance_terms", []) or []
     rules = pool.list_negative_rules()
 
-    results: list[dict[str, Any]] = []
+    valid_markets: list[tuple[dict[str, Any], str, str, str, list[str]]] = []
     for m in market_list:
         gl = normalize_gl(m.get("gl", "us"))
         hl = m.get("hl", "en")
         name = m.get("country_name") or m.get("country") or m.get("name") or gl.upper()
         seeds: list[str] = m.get("seeds", [])
-        if not seeds:
-            continue
+        if seeds:
+            valid_markets.append((m, gl, hl, name, seeds))
 
+    def _fetch_market(
+        entry: tuple[dict[str, Any], str, str, str, list[str]],
+    ) -> tuple[dict[str, Any], str, str, str, list[str], list[tuple[str, list[str]]], dict[str, Any]]:
+        m, gl, hl, name, seeds = entry
+        ac_by_seed = [(seed, autocomplete_fn(query=seed, gl=gl, hl=hl)) for seed in seeds]
+        payload = serper_fn(query=seeds[0], api_key=api_key, gl=gl, hl=hl)
+        return m, gl, hl, name, seeds, ac_by_seed, payload
+
+    fetched_markets = []
+    if valid_markets:
+        max_workers = min(6, len(valid_markets))
+        if max_workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                fetched_markets = list(executor.map(_fetch_market, valid_markets))
+        else:
+            fetched_markets = [_fetch_market(valid_markets[0])]
+
+    results: list[dict[str, Any]] = []
+    for m, gl, hl, name, seeds, ac_by_seed, payload in fetched_markets:
         run_id = f"mkt-{gl}-{uuid.uuid4().hex[:6]}"
         pool.start_run(run_id, gl, hl)
         pool.ensure_scenario(f"market_{gl}", f"Localized market probe for {name}")
@@ -139,8 +159,7 @@ def probe_markets(
         ac_total = 0
         discovered = 0
         rejected = 0
-        for seed in seeds:
-            ac_list = autocomplete_fn(query=seed, gl=gl, hl=hl)
+        for seed, ac_list in ac_by_seed:
             ac_total += len(ac_list)
             for cand in [seed] + ac_list:
                 neg = match_negative_rule(cand, rules)
@@ -174,7 +193,6 @@ def probe_markets(
                         discovered += 1
 
         primary_seed = seeds[0]
-        payload = serper_fn(query=primary_seed, api_key=api_key, gl=gl, hl=hl)
         snap_id = pool.save_raw_snapshot(run_id, primary_seed, gl, hl, payload)
         kw_id, is_new_kw = pool.upsert_keyword(
             keyword=primary_seed,

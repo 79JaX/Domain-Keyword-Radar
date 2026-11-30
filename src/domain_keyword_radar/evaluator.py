@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import re
 import time
 import urllib.parse
 import uuid
@@ -26,6 +28,8 @@ BUILTIN_AD_SAFETY_RULES: list[tuple[str, str, str]] = [
     ("repair", "NEG_JOBS_REPAIR", "After-sales repair noise"),
     ("spare parts", "NEG_JOBS_REPAIR", "Parts/maintenance noise"),
     ("manual", "NEG_JOBS_REPAIR", "User manual lookup noise"),
+    ("free", "NEG_LOW_INTENT", "Freebie seeker noise"),
+    ("for home", "NEG_CONSUMER_HOME", "Consumer home use noise"),
 ]
 
 GEO_COUNTRY_MARKERS: dict[str, tuple[str, ...]] = {
@@ -135,7 +139,12 @@ def match_negative_rule(
     lower = text.lower()
     for rule in rules:
         pattern = str(rule.get("pattern", "")).strip().lower()
-        if pattern and pattern in lower:
+        if not pattern:
+            continue
+        if len(pattern) <= 5 and " " not in pattern:
+            if re.search(rf"\b{re.escape(pattern)}\b", lower):
+                return pattern, str(rule.get("rule_code", "NEG_CUSTOM"))
+        elif pattern in lower:
             return pattern, str(rule.get("rule_code", "NEG_CUSTOM"))
     return None
 
@@ -163,11 +172,12 @@ def _extract_ad_domain(item: dict[str, Any], fallback_host: str) -> str:
     """Resolve real advertiser domain when Serper/SerpApi returns google.com tracking URLs."""
     if fallback_host and fallback_host != "google.com":
         return fallback_host
-    for key in ("displayed_link", "display_link", "tracking_link"):
+    for key in ("displayed_link", "display_link", "tracking_link", "source"):
         raw = str(item.get(key) or "").strip()
         if not raw:
             continue
-        candidate = raw.split("/")[0].split()[0].lower()
+        cleaned = re.sub(r"^https?://", "", raw, flags=re.I)
+        candidate = cleaned.split("/")[0].split("›")[0].split()[0].lower().strip(".")
         if candidate.startswith("www."):
             candidate = candidate[4:]
         if "." in candidate and candidate != "google.com":
@@ -188,6 +198,7 @@ def evaluate_serp_payload(
     """Gate 1 SERP purity check driven dynamically by Layer 0/KS rules (zero product hardcoding)."""
     comp_hits: list[str] = []
     noise_hits: list[str] = []
+    rel_domain_hits: set[str] = set()
     top3_noise = 0
     gate1_hard_veto = False
     gate1_marketplace_veto = False
@@ -216,6 +227,14 @@ def evaluate_serp_payload(
                     gate1_hard_veto = True
                 elif domain_matches(host, list(GATE1_MARKETPLACE_DOMAINS)):
                     gate1_marketplace_veto = True
+                elif (
+                    result_type == "organic"
+                    and host
+                    and not domain_matches(host, noise_domains)
+                    and active_rel_terms
+                    and any(_phrase_matches(term, title_lower, combined_lower) for term in active_rel_terms)
+                ):
+                    rel_domain_hits.add(host)
 
             matched_comp = domain_matches(host, competitor_domains)
             # Require SERP title/snippet to match the product's KS relevance_terms if configured
@@ -245,7 +264,7 @@ def evaluate_serp_payload(
             )
 
     pool.conn.commit()
-    if gate1_hard_veto or (gate1_marketplace_veto and not comp_hits):
+    if gate1_hard_veto or (gate1_marketplace_veto and not comp_hits and len(rel_domain_hits) < 2):
         return "REJECTED", comp_hits, noise_hits
     if comp_hits:
         return "HIGH_FIT", comp_hits, noise_hits
@@ -387,12 +406,12 @@ def run_expansion(
         if not frontier:
             break
 
+        pending_items: list[dict[str, Any]] = []
         for item in frontier:
-            if api_calls >= max_calls:
+            if len(pending_items) >= max_calls - api_calls:
                 break
             kw_id = int(item["keyword_id"])
             query = item["keyword_display"]
-            scenario_id = item["scenario_id"]
 
             # Re-check fail-closed negative rules before spending an API call
             neg = match_negative_rule(query, negative_rules)
@@ -409,8 +428,28 @@ def run_expansion(
                 )
                 rejected_count += 1
                 continue
+            pending_items.append(item)
 
-            payload = serper_fn(query=query, api_key=api_key, gl=norm_gl, hl=hl)
+        if not pending_items:
+            continue
+
+        def _fetch_item(it: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+            q = it["keyword_display"]
+            serp = serper_fn(query=q, api_key=api_key, gl=norm_gl, hl=hl)
+            ac_list = autocomplete_fn(query=q, gl=norm_gl, hl=hl) if use_autocomplete else []
+            return it, serp, ac_list
+
+        max_workers = min(6, len(pending_items))
+        if max_workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                fetched_results = list(executor.map(_fetch_item, pending_items))
+        else:
+            fetched_results = [_fetch_item(pending_items[0])]
+
+        for item, payload, ac_list in fetched_results:
+            kw_id = int(item["keyword_id"])
+            query = item["keyword_display"]
+            scenario_id = item["scenario_id"]
             api_calls += 1
             snapshot_id = pool.save_raw_snapshot(run_id, query, norm_gl, hl, payload)
 
@@ -459,9 +498,8 @@ def run_expansion(
             if state in {"DRIFT_RISK", "REJECTED"}:
                 continue
 
-            if use_autocomplete:
-                for ac in autocomplete_fn(query=query, gl=norm_gl, hl=hl):
-                    register_candidate(ac, scenario_id, "autocomplete", query, round_idx)
+            for ac in ac_list:
+                register_candidate(ac, scenario_id, "autocomplete", query, round_idx)
 
             for rel in payload.get("relatedSearches", []):
                 register_candidate(
@@ -475,9 +513,6 @@ def run_expansion(
                 register_candidate(
                     (ad.get("title") or ""), scenario_id, "ad_title", query, round_idx
                 )
-
-            if delay_sec > 0:
-                time.sleep(delay_sec)
 
     verdict = compute_gate_verdict(verified_count, high_fit_count, drift_count)
     pool.finish_run(
@@ -524,13 +559,26 @@ def probe_ads_for_keywords(
 
     api_calls = 0
     ads_found = 0
-    for kw in targets:
+
+    def _fetch_ads(kw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        return kw, serpapi_fn(
+            query=kw["keyword_display"], api_key=serpapi_key, gl=kw["gl"], hl=kw["hl"]
+        )
+
+    fetched_ads: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    if targets:
+        max_workers = min(6, len(targets))
+        if max_workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                fetched_ads = list(executor.map(_fetch_ads, targets))
+        else:
+            fetched_ads = [_fetch_ads(targets[0])]
+
+    for kw, payload in fetched_ads:
         kw_id = int(kw["keyword_id"])
         query = kw["keyword_display"]
         gl = kw["gl"]
         hl = kw["hl"]
-
-        payload = serpapi_fn(query=query, api_key=serpapi_key, gl=gl, hl=hl)
         api_calls += 1
         snap_id = pool.save_raw_snapshot(run_id, query, gl, hl, payload)
 
@@ -555,8 +603,6 @@ def probe_ads_for_keywords(
             )
             ads_found += 1
         pool.conn.commit()
-        if delay_sec > 0:
-            time.sleep(delay_sec)
 
     pool.finish_run(
         run_id=run_id,
