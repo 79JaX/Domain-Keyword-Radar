@@ -211,9 +211,8 @@ def decompose_doc_with_llm(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "response_format": {"type": "json_object"},
             "temperature": 0.2,
-            "max_tokens": 4096,
+            "max_tokens": 8192,
         }
     ).encode("utf-8")
     endpoint = base_url.rstrip("/") + "/chat/completions"
@@ -227,12 +226,17 @@ def decompose_doc_with_llm(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"LLM HTTP {exc.code} at {endpoint} (model={model}): {body}") from exc
-    content = data["choices"][0]["message"]["content"].strip()
+    msg = data["choices"][0]["message"]
+    content = (msg.get("content") or "").strip()
+    if not content:
+        raise RuntimeError(
+            f"LLM returned empty content (reasoning_len={len(msg.get('reasoning_content') or '')})"
+        )
     content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S)
     start = content.find("{")
     end = content.rfind("}")
