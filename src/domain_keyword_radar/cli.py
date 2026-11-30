@@ -246,6 +246,16 @@ def cmd_add_rule(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
         pool.add_negative_rule(args.pattern, args.code, args.reason)
+        pool.record_episode(
+            episode_id=f"ep-{uuid.uuid4().hex[:8]}",
+            goal="Update domain negative boundary",
+            action=f"add_rule:{args.pattern}",
+            human_response="REJECT_PATTERN",
+            keyword_text=args.pattern,
+            observations=args.reason or "Human added negative boundary",
+            failure_category=args.category,
+            outcome=f"rule_code={args.code}",
+        )
     finally:
         pool.close()
 
@@ -475,6 +485,55 @@ def cmd_ledger(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
         print(json.dumps(pool.list_runs(), ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
+def cmd_review_kw(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        norm = " ".join(args.keyword.strip().lower().split())
+        row = pool.conn.execute(
+            "SELECT keyword_id, keyword_display, state FROM keywords WHERE keyword_norm = ?",
+            (norm,),
+        ).fetchone()
+        if not row:
+            raise SystemExit(f"Keyword not found in DB: {args.keyword}")
+        kw_id = int(row["keyword_id"])
+        to_state = "HIGH_FIT" if args.decision == "APPROVE" else "REJECTED"
+        run_id = f"qa-{uuid.uuid4().hex[:8]}"
+        pool.transition_keyword(
+            keyword_id=kw_id,
+            to_state=to_state,
+            run_id=run_id,
+            stage="human_review",
+            rule_code="HUMAN_REJECT" if args.decision == "REJECT" else "",
+            note=args.note or f"Human {args.decision}",
+        )
+        ep_id = f"ep-{uuid.uuid4().hex[:8]}"
+        pool.record_episode(
+            episode_id=ep_id,
+            goal="Human keyword QA calibration",
+            action=f"transition:{row['state']}->{to_state}",
+            human_response=args.decision,
+            keyword_id=kw_id,
+            keyword_text=row["keyword_display"],
+            observations=args.note,
+            failure_category=args.category if args.decision == "REJECT" else "",
+            outcome=to_state,
+        )
+        print(
+            json.dumps(
+                {
+                    "episode_id": ep_id,
+                    "keyword": row["keyword_display"],
+                    "from_state": row["state"],
+                    "to_state": to_state,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     finally:
         pool.close()
 
@@ -724,8 +783,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_rule.add_argument("--db", required=True)
     p_rule.add_argument("--pattern", required=True)
     p_rule.add_argument("--code", default="NEG_CUSTOM")
+    p_rule.add_argument("--category", default="new_noise_term")
     p_rule.add_argument("--reason", default="")
     p_rule.set_defaults(func=cmd_add_rule)
+
+    p_rev = sub.add_parser("review-kw", help="Record human APPROVE/REJECT Episode on a keyword")
+    p_rev.add_argument("--db", required=True)
+    p_rev.add_argument("--keyword", required=True)
+    p_rev.add_argument("--decision", choices=["APPROVE", "REJECT"], required=True)
+    p_rev.add_argument("--category", default="human_qa")
+    p_rev.add_argument("--note", default="")
+    p_rev.set_defaults(func=cmd_review_kw)
 
     p_rep = sub.add_parser("report", help="Export Domain Model report & CSVs")
     p_rep.add_argument("--db", required=True)

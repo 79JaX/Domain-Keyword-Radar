@@ -145,6 +145,19 @@ CREATE TABLE IF NOT EXISTS country_profiles (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS episodes (
+    episode_id TEXT PRIMARY KEY,
+    goal TEXT NOT NULL,
+    keyword_id INTEGER DEFAULT NULL,
+    keyword_text TEXT NOT NULL DEFAULT '',
+    observations TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    human_response TEXT NOT NULL,
+    failure_category TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_keywords_state ON keywords(state);
 CREATE INDEX IF NOT EXISTS idx_keywords_scenario ON keywords(scenario_id);
 CREATE INDEX IF NOT EXISTS idx_evidences_kw ON serp_evidences(keyword_id);
@@ -513,6 +526,46 @@ class DomainPool:
     def list_country_profiles(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT * FROM country_profiles ORDER BY market_score DESC, gl ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_episode(
+        self,
+        episode_id: str,
+        goal: str,
+        action: str,
+        human_response: str,
+        keyword_id: int | None = None,
+        keyword_text: str = "",
+        observations: str = "",
+        failure_category: str = "",
+        outcome: str = "",
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO episodes(
+                episode_id, goal, keyword_id, keyword_text, observations,
+                action, human_response, failure_category, outcome, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                episode_id,
+                goal,
+                keyword_id,
+                keyword_text,
+                observations,
+                action,
+                human_response,
+                failure_category,
+                outcome,
+                utc_now_iso(),
+            ),
+        )
+        self.conn.commit()
+
+    def list_episodes(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM episodes ORDER BY rowid DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in rows]
 

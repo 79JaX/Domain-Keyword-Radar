@@ -67,6 +67,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     competitors = pool.get_competitor_summary()
     rules = pool.list_negative_rules()
     countries = pool.list_country_profiles()
+    episodes = pool.list_episodes(limit=30)
     evidences_by_kw = _fetch_keyword_evidences(pool)
 
     total_kw = len(keywords)
@@ -226,6 +227,28 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         for r in rules
     )
 
+    maturity_stage = (
+        "L2 · 结果关联决策模型（已接入真实搜索量/投放数据）"
+        if has_volume_data
+        else "L1 · 选词与意图校验决策模型（待接入 Google Ads 转化/Search Terms 数据升至 L2）"
+    )
+    comp_list_str = ", ".join(c["domain"] for c in competitors[:6]) or "暂未命中"
+    high_fit_residuals = [
+        k["keyword_display"] for k in keywords if k["state"] == "HIGH_FIT"
+    ][:8]
+    drift_residuals = [
+        f"{k['keyword_display']} ({k['rule_code'] or k['state']})"
+        for k in keywords
+        if k["state"] in {"DRIFT_RISK", "REJECTED"}
+    ][:8]
+    episode_rows = "".join(
+        f"<tr><td><code>{_esc(e['episode_id'])}</code></td><td>{_esc(e['keyword_text'])}</td>"
+        f"<td><span class='pill'>{_esc(e['human_response'])}</span></td>"
+        f"<td><code>{_esc(e['failure_category'] or '-')}</code></td>"
+        f"<td class='muted'>{_esc(e['observations'] or e['outcome'])}</td></tr>"
+        for e in episodes
+    )
+
     tier1_list = ", ".join(c["gl"].upper() for c in countries if "Tier 1" in c["tier"]) or "US"
     tier2_list = ", ".join(c["gl"].upper() for c in countries if "Tier 2" in c["tier"]) or "DE, JP, GB"
     strategy_note = (
@@ -342,13 +365,24 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 
   <section id="tab-model" class="panel">
     <div class="card">
-      <h2>什么是这个产品的“领域模型”？（用大白话说清楚）</h2>
-      <p class="muted">一句话：<strong>把产品说明书翻译成“客户会搜什么词 + 哪些词千万别投 + 谁在抢这些词”</strong>，每跑一轮就把经验沉淀下来，下次不再踩坑。</p>
+      <h2>产品领域模型 <code>D = A ∪ R</code> <span class="pill">{_esc(maturity_stage)}</span></h2>
+      <p class="muted"><strong>核心原则：</strong>领域模型不是产品百科，而是大模型先验覆盖不到的<strong>私有硬规则（A）</strong>与<strong>市场实测残差（R）</strong>的结构化沉淀。</p>
       <div class="grid-2">
-        <div><h3>1) 产品功能 → 客户痛点 → 输出什么</h3><div class="grid-3">{cap_cards or '<p class="muted">暂无架构配置</p>'}</div></div>
-        <div><h3>2) 谁是买单的人（目标受众）</h3><div class="grid-3">{persona_cards or '<p class="muted">暂无画像配置</p>'}</div></div>
+        <div class="arch-item">
+          <div class="arch-title">A · 私有硬规则与边界（Arbitrary Rules）</div>
+          <div class="muted">• <strong>否定边界规则</strong>：共 {len(rules)} 条（已拦截 {state_counts.get('REJECTED', 0)} 个噪音词）<br>• <strong>实测真竞品锚点</strong>：<code>{_esc(comp_list_str)}</code><br>• <strong>核心作用</strong>：防止与家用设备及自家其他产线串线。</div>
+        </div>
+        <div class="arch-item">
+          <div class="arch-title">R · 市场实测残差（Residuals）</div>
+          <div class="muted">• <strong>SERP 验证的高意图词（{state_counts.get('HIGH_FIT', 0)}）</strong>：<code>{_esc(', '.join(high_fit_residuals) or '暂无')}</code><br>• <strong>实测拦截的跑偏陷阱</strong>：<code>{_esc(', '.join(drift_residuals) or '暂无')}</code></div>
+        </div>
       </div>
-      <div style="margin-top:18px"><h3>3) 一层层扩词路径示例（种子词 → 扩出的真实词）</h3><div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示种子词到 Round 1/2 的扩词树</p>'}</div></div>
+      <div style="margin-top:16px"><h3>一层层扩词路径示例（种子词 → 扩出的真实词）</h3><div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示种子词到 Round 1/2 的扩词树</p>'}</div></div>
+    </div>
+    <div class="card">
+      <h3>人类纠正 Episode 记录（最便宜的 P0 监督信号）</h3>
+      <table><thead><tr><th>Episode ID</th><th>关键词 / 模式</th><th>人工决策</th><th>结构归因</th><th>备注 / 结果</th></tr></thead>
+      <tbody>{episode_rows or '<tr><td colspan="5" class="muted">暂无人工纠正记录；可使用 <code>review-kw</code> 或 <code>add-rule</code> 沉淀每次人工审批与否决。</td></tr>'}</tbody></table>
     </div>
     <div class="grid-2">
       <div class="card"><h3>同赛道竞品 SERP 占领分布</h3>{comp_bars or '<p class="muted">暂无竞品数据</p>'}</div>

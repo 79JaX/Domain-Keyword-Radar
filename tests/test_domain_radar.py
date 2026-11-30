@@ -201,6 +201,31 @@ class DomainRadarTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_episode_recording_and_d_view(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "ep.db")
+            out_html = os.path.join(tmp, "ep.html")
+            pool = DomainPool(db_path)
+            try:
+                pool.record_episode(
+                    episode_id="ep-1",
+                    goal="QA",
+                    action="add_rule:home",
+                    human_response="REJECT_PATTERN",
+                    keyword_text="home",
+                    failure_category="consumer_drift",
+                    outcome="REJECTED",
+                )
+                self.assertEqual(len(pool.list_episodes()), 1)
+                generate_html_dashboard(pool, out_html)
+                with open(out_html, "r", encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("D = A", content)
+                self.assertIn("ep-1", content)
+                self.assertIn("consumer_drift", content)
+            finally:
+                pool.close()
+
 
 if __name__ == "__main__":
     unittest.main()
