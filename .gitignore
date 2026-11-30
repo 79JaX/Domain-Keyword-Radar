@@ -10,6 +10,7 @@ serperkey.env
 outputs/
 data/
 runs/
+private_docs/
 keywords_expanded.csv
 serp_pages_and_ads.csv
 

@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
+from domain_keyword_radar.dashboard_html import generate_html_dashboard  # noqa: E402
 from domain_keyword_radar.doc_parser import (  # noqa: E402
     build_heuristic_playbook,
     html_to_text,
@@ -146,6 +147,26 @@ class DomainRadarTests(unittest.TestCase):
         pb = build_heuristic_playbook("Creative Portal 3D", plain, gl="us", hl="en")
         self.assertIn("core_ai_3d", pb["scenarios"])
         self.assertIn("meshy.ai", pb["competitor_domains"])
+
+    def test_html_dashboard_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "dash.db")
+            out_html = os.path.join(tmp, "dash.html")
+            pool = DomainPool(db_path)
+            try:
+                pool.set_meta("product_name", "Test 3D")
+                pool.ensure_scenario("core_ai_3d")
+                pool.start_run("r1", "us", "en")
+                pool.upsert_keyword("image to 3d model ai", "core_ai_3d", "seed", "r1", initial_state="HIGH_FIT")
+                pool.finish_run("r1", 1, 1, 1, 0, 0, "PROMOTE_AND_SCALE")
+                generate_html_dashboard(pool, out_html)
+                with open(out_html, "r", encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("Test 3D", content)
+                self.assertIn("image to 3d model ai", content)
+                self.assertIn("Google Ads", content)
+            finally:
+                pool.close()
 
 
 if __name__ == "__main__":

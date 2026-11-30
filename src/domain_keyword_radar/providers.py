@@ -15,6 +15,21 @@ SERPER_SEARCH_URL = "https://google.serper.dev/search"
 GOOGLE_SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
 
 
+def load_env_dict(path: str) -> dict[str, str]:
+    """Load KEY=VALUE pairs from a .env file."""
+    result: dict[str, str] = {}
+    if not os.path.exists(path):
+        return result
+    with open(path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            result[key.strip()] = val.strip().strip('"').strip("'")
+    return result
+
+
 def load_api_key_from_env_file(path: str) -> str:
     """Load SERPER_API_KEY from a .env file (supports KEY=VALUE or raw key)."""
     if not os.path.exists(path):

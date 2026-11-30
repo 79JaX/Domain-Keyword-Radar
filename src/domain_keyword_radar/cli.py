@@ -12,6 +12,7 @@ import uuid
 from collections import Counter
 from typing import Any
 
+from .dashboard_html import generate_html_dashboard
 from .doc_parser import (
     build_heuristic_playbook,
     decompose_doc_with_llm,
@@ -19,7 +20,7 @@ from .doc_parser import (
 )
 from .evaluator import match_negative_rule, matches_include_terms, run_expansion
 from .pools import DomainPool
-from .providers import load_api_key_from_env_file, load_external_csv
+from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
 
 
 def _infer_rule_code(pattern: str) -> str:
@@ -445,10 +446,14 @@ def cmd_report(args: argparse.Namespace) -> None:
         with open(md_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
 
+        html_path = os.path.join(args.out_dir, "domain_model_dashboard.html")
+        generate_html_dashboard(pool, html_path)
+
         print(
             json.dumps(
                 {
                     "report": md_path,
+                    "html_dashboard": html_path,
                     "keywords_csv": kw_csv,
                     "negative_rules_csv": rules_csv,
                     "total_keywords": len(keywords),
@@ -529,14 +534,26 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
 
 def _build_playbook_from_doc(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     title, doc_text = load_product_document(args.doc)
-    llm_key = (args.llm_key or os.environ.get("LLM_API_KEY", "") or os.environ.get("DEEPSEEK_API_KEY", "")).strip()
+    env_vars: dict[str, str] = {}
+    for candidate in (".env", "deepseek.env", getattr(args, "env_file", "")):
+        if candidate and os.path.exists(candidate):
+            env_vars.update(load_env_dict(candidate))
+    llm_key = (
+        args.llm_key
+        or os.environ.get("LLM_API_KEY", "")
+        or os.environ.get("DEEPSEEK_API_KEY", "")
+        or env_vars.get("LLM_API_KEY", "")
+        or env_vars.get("DEEPSEEK_API_KEY", "")
+    ).strip()
+    base_url = env_vars.get("LLM_BASE_URL", "") or env_vars.get("DEEPSEEK_BASE_URL", "") or args.llm_base_url
+    model = env_vars.get("LLM_MODEL", "") or env_vars.get("DEEPSEEK_MODEL", "") or args.llm_model
     if llm_key:
         playbook = decompose_doc_with_llm(
             title=title,
             doc_text=doc_text,
             api_key=llm_key,
-            base_url=args.llm_base_url,
-            model=args.llm_model,
+            base_url=base_url,
+            model=model,
             gl=args.gl,
             hl=args.hl,
         )
