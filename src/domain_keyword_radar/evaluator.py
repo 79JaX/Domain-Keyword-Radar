@@ -400,6 +400,7 @@ def run_expansion(
         rejected_count=rejected_count,
         gate_verdict=verdict,
     )
+    extract_residuals_into_d(pool)
     return {
         "run_id": run_id,
         "api_calls": api_calls,
@@ -477,11 +478,52 @@ def probe_ads_for_keywords(
         rejected_count=0,
         gate_verdict="ADS_PROBED",
     )
+    extract_residuals_into_d(pool)
     return {
         "run_id": run_id,
         "keywords_probed": api_calls,
         "ads_found": ads_found,
     }
+
+
+def extract_residuals_into_d(pool: DomainPool) -> dict[str, Any]:
+    """Extract market-measured residuals R from verified keywords/SERP and update D."""
+    d_model = pool.get_domain_d()
+    a_block = d_model.setdefault("A_private_boundaries", {})
+    r_block = d_model.setdefault("R_market_residuals", {})
+
+    a_block["exclude_terms"] = [r["pattern"] for r in pool.list_negative_rules()]
+    a_block["competitor_anchors"] = pool.get_meta("competitor_domains", []) or []
+
+    high_fit_kws = [
+        k["keyword_display"]
+        for k in pool.list_keywords(state="HIGH_FIT")
+        if len(k["keyword_display"].split()) <= 4 and not is_informational_question(k["keyword_display"])
+    ]
+    existing_win = list(r_block.get("verified_winning_terms", []))
+    for kw in high_fit_kws:
+        if kw not in existing_win:
+            existing_win.append(kw)
+    r_block["verified_winning_terms"] = existing_win[:30]
+
+    comp_summary = pool.get_competitor_summary()
+    r_block["discovered_competitors"] = [
+        f"{c['domain']} ({c['kw_count']} kws)" for c in comp_summary[:15]
+    ]
+
+    drift_kws = [
+        k["keyword_display"]
+        for k in pool.list_keywords(state="DRIFT_RISK")
+    ]
+    existing_traps = list(r_block.get("drift_traps", []))
+    for dk in drift_kws:
+        if dk not in existing_traps:
+            existing_traps.append(dk)
+    r_block["drift_traps"] = existing_traps[:20]
+
+    d_model["version"] = int(d_model.get("version", 0)) + 1
+    pool.save_domain_d(d_model)
+    return d_model
 
 
 def compute_keyword_priority(

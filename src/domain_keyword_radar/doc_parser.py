@@ -171,21 +171,33 @@ def decompose_doc_with_llm(
     model: str = "deepseek-chat",
     gl: str = "us",
     hl: str = "en",
+    prior_d: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Use an OpenAI-compatible LLM to extract a Product Domain Playbook from doc text."""
+    """Use Domain Model D + LLM prior to build Knowledge System (KS) and 2-4 word seeds."""
     system_prompt = (
-        "You are a Product Domain Modeling & Search Intent Architect. "
-        "Given a product document, extract a strict JSON playbook for real Google search discovery. "
-        "NEVER use internal brand names in seed keywords. Translate features into concise, natural "
-        "2-to-4-word buyer search queries (STRICTLY avoid 5+ word textbook/spec sentences; let "
-        "Google Autocomplete expand longer tails). Return ONLY valid JSON with keys: "
-        "product_name, gl, hl, scenarios (dict of scenario_id -> list of 2-4 seed queries), "
-        "include_terms (list), exclude_terms (list of noise boundaries), "
-        "competitor_domains (list), noise_domains (list)."
+        "You are a Product Domain Modeling & Knowledge System (KS) Architect. "
+        "Given a product document and optional prior Domain Model D (A=private boundaries, "
+        "R=market-measured residuals), combine D with your world knowledge to build a structured "
+        "Knowledge System (KS) and output realistic 2-to-4-word non-brand buyer search seeds. "
+        "NEVER use internal brand names in seeds. STRICTLY avoid 5+ word spec sentences. "
+        "If prior D lists drift_traps or exclude_terms, avoid generating seeds that trigger them; "
+        "if prior D lists verified_winning_terms, expand adjacent high-intent scenarios. "
+        "Return ONLY valid JSON with keys: "
+        "product_name, gl, hl, scenarios (dict of scenario_id -> list of 2-4 word seed queries), "
+        "include_terms (list), exclude_terms (list), competitor_domains (list), noise_domains (list), "
+        "domain_d (object with A_private_boundaries: {product_boundaries: list}, "
+        "knowledge_system: {core_device_terms: list, buyer_personas: list})."
+    )
+    d_block = (
+        f"\nPrior Domain Model D (must respect A boundaries and R residuals):\n"
+        f"{json.dumps(prior_d, ensure_ascii=False)}\n"
+        if prior_d
+        else ""
     )
     user_prompt = (
         f"Target market: gl={gl}, hl={hl}\n"
-        f"Document title: {title}\n\n"
+        f"Document title: {title}\n"
+        f"{d_block}\n"
         f"Document content (truncated to 12000 chars):\n{doc_text[:12000]}"
     )
     payload = json.dumps(

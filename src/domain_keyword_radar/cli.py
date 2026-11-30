@@ -59,6 +59,20 @@ def cmd_init(args: argparse.Namespace) -> None:
             pool.set_meta("domain_architecture", cfg["domain_architecture"])
         if "target_markets" in cfg:
             pool.set_meta("target_markets", cfg["target_markets"])
+        if "domain_d" in cfg and isinstance(cfg["domain_d"], dict):
+            cur_d = pool.get_domain_d()
+            new_a = cfg["domain_d"].get("A_private_boundaries", {})
+            if isinstance(new_a, dict) and new_a.get("product_boundaries"):
+                cur_d.setdefault("A_private_boundaries", {})["product_boundaries"] = new_a["product_boundaries"]
+            cur_d.setdefault("A_private_boundaries", {})["exclude_terms"] = [
+                r["pattern"] for r in pool.list_negative_rules()
+            ]
+            cur_d["A_private_boundaries"]["competitor_anchors"] = cfg.get("competitor_domains", [])
+            pool.save_domain_d(cur_d)
+            if "knowledge_system" in cfg["domain_d"]:
+                pool.set_meta("knowledge_system", cfg["domain_d"]["knowledge_system"])
+        if "knowledge_system" in cfg:
+            pool.set_meta("knowledge_system", cfg["knowledge_system"])
 
         for pat, code, why in BUILTIN_AD_SAFETY_RULES:
             pool.add_negative_rule(pattern=pat, rule_code=code, reason=why)
@@ -497,6 +511,14 @@ def cmd_ledger(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_show_d(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        print(json.dumps(pool.get_domain_d(), ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def cmd_review_kw(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
@@ -602,6 +624,20 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
             pool.set_meta("domain_architecture", cfg["domain_architecture"])
         if "target_markets" in cfg:
             pool.set_meta("target_markets", cfg["target_markets"])
+        if "domain_d" in cfg and isinstance(cfg["domain_d"], dict):
+            cur_d = pool.get_domain_d()
+            new_a = cfg["domain_d"].get("A_private_boundaries", {})
+            if isinstance(new_a, dict) and new_a.get("product_boundaries"):
+                cur_d.setdefault("A_private_boundaries", {})["product_boundaries"] = new_a["product_boundaries"]
+            cur_d.setdefault("A_private_boundaries", {})["exclude_terms"] = [
+                r["pattern"] for r in pool.list_negative_rules()
+            ]
+            cur_d["A_private_boundaries"]["competitor_anchors"] = cfg.get("competitor_domains", [])
+            pool.save_domain_d(cur_d)
+            if "knowledge_system" in cfg["domain_d"]:
+                pool.set_meta("knowledge_system", cfg["domain_d"]["knowledge_system"])
+        if "knowledge_system" in cfg:
+            pool.set_meta("knowledge_system", cfg["knowledge_system"])
 
         for pat, code, why in BUILTIN_AD_SAFETY_RULES:
             pool.add_negative_rule(pattern=pat, rule_code=code, reason=why)
@@ -655,6 +691,15 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
 
 def _build_playbook_from_doc(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     title, doc_text = load_product_document(args.doc)
+    prior_d: dict[str, Any] | None = None
+    db_path = getattr(args, "db", "")
+    if db_path and os.path.exists(db_path):
+        p = DomainPool(db_path)
+        try:
+            prior_d = p.get_domain_d()
+        finally:
+            p.close()
+
     env_vars: dict[str, str] = {}
     for candidate in (".env", "deepseek.env", getattr(args, "env_file", "")):
         if candidate and os.path.exists(candidate):
@@ -686,6 +731,7 @@ def _build_playbook_from_doc(args: argparse.Namespace) -> tuple[dict[str, Any], 
             model=model,
             gl=args.gl,
             hl=args.hl,
+            prior_d=prior_d,
         )
         mode = "llm"
     else:
@@ -813,6 +859,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_led = sub.add_parser("ledger", help="Print iteration run ledger")
     p_led.add_argument("--db", required=True)
     p_led.set_defaults(func=cmd_ledger)
+
+    p_show_d = sub.add_parser("show-d", help="Print current Domain Model D (A U R)")
+    p_show_d.add_argument("--db", required=True)
+    p_show_d.set_defaults(func=cmd_show_d)
 
     p_aud = sub.add_parser("audit-evidence", help="Verify every keyword has traceable evidence")
     p_aud.add_argument("--db", required=True)

@@ -569,6 +569,29 @@ class DomainPool:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_domain_d(self) -> dict[str, Any]:
+        """Return the compact Domain Model D = A (private rules) U R (residuals)."""
+        d = self.get_meta("domain_model_d", None)
+        if isinstance(d, dict):
+            return d
+        return {
+            "version": 0,
+            "A_private_boundaries": {
+                "product_boundaries": [],
+                "exclude_terms": [r["pattern"] for r in self.list_negative_rules()],
+                "competitor_anchors": self.get_meta("competitor_domains", []) or [],
+            },
+            "R_market_residuals": {
+                "verified_winning_terms": [],
+                "discovered_competitors": [],
+                "drift_traps": [],
+            },
+        }
+
+    def save_domain_d(self, d_model: dict[str, Any]) -> None:
+        """Persist updated Domain Model D."""
+        self.set_meta("domain_model_d", d_model)
+
     def get_competitor_summary(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             """

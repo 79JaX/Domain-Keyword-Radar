@@ -120,6 +120,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     """Render a modern, executive-grade standalone HTML dashboard."""
     product_name = pool.get_meta("product_name", "Product Domain Model")
     arch = pool.get_meta("domain_architecture", {}) or {}
+    domain_d = pool.get_domain_d()
+    ks_meta = pool.get_meta("knowledge_system", {}) or {}
     keywords = pool.list_keywords()
     runs = pool.list_runs()
     competitors = pool.get_competitor_summary()
@@ -340,6 +342,15 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         for k in keywords
         if k["state"] in {"DRIFT_RISK", "REJECTED"}
     ][:8]
+    d_ver = domain_d.get("version", 0)
+    d_a = domain_d.get("A_private_boundaries", {})
+    d_r = domain_d.get("R_market_residuals", {})
+    d_bounds = ", ".join(d_a.get("product_boundaries", [])) or "从文档与否词池自动沉淀"
+    d_win = ", ".join(d_r.get("verified_winning_terms", [])[:8]) or ", ".join(high_fit_residuals) or "暂无"
+    d_traps = ", ".join(d_r.get("drift_traps", [])[:6]) or ", ".join(drift_residuals) or "暂无"
+    ks_devices = ", ".join(ks_meta.get("core_device_terms", [])) or "由产品页 + D 自动生成"
+    ks_personas = ", ".join(ks_meta.get("buyer_personas", [])) or "B2B 商用买家"
+
     episode_rows = "".join(
         f"<tr><td><code>{_esc(e['episode_id'])}</code></td><td>{_esc(e['keyword_text'])}</td>"
         f"<td><span class='pill'>{_esc(e['human_response'])}</span></td>"
@@ -469,19 +480,23 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 
   <section id="tab-model" class="panel">
     <div class="card">
-      <h2>产品领域模型 <code>D = A ∪ R</code> <span class="pill">{_esc(maturity_stage)}</span></h2>
-      <p class="muted"><strong>核心原则：</strong>领域模型不是产品百科，而是大模型先验覆盖不到的<strong>私有硬规则（A）</strong>与<strong>市场实测残差（R）</strong>的结构化沉淀。</p>
-      <div class="grid-2">
+      <h2>飞轮闭环：领域模型 <code>D v{d_ver}</code> → 知识体系 <code>KS</code> → <code>P0/P1</code> 关键词 <span class="pill">{_esc(maturity_stage)}</span></h2>
+      <p class="muted"><strong>工作流：</strong>只有大模型未知的 <code>D (A ∪ R)</code> 才会注入先验，生成完整知识体系 <code>KS</code> 并产出种子去 Google 实测；实测残差再自动反哺优化 <code>D</code>。</p>
+      <div class="grid-3">
         <div class="arch-item">
-          <div class="arch-title">A · 私有硬规则与边界（Arbitrary Rules）</div>
-          <div class="muted">• <strong>否定边界规则</strong>：共 {len(rules)} 条（已拦截 {state_counts.get('REJECTED', 0)} 个噪音词）<br>• <strong>实测真竞品锚点</strong>：<code>{_esc(comp_list_str)}</code><br>• <strong>核心作用</strong>：防止与家用设备及自家其他产线串线。</div>
+          <div class="arch-title">1. 领域模型 D · 私有边界 (A)</div>
+          <div class="muted">• <strong>产品边界</strong>：{_esc(d_bounds)}<br>• <strong>否定规则</strong>：{len(rules)} 条（拦截 {state_counts.get('REJECTED', 0)} 词）<br>• <strong>真竞品锚点</strong>：<code>{_esc(comp_list_str)}</code></div>
         </div>
         <div class="arch-item">
-          <div class="arch-title">R · 市场实测残差（Residuals）</div>
-          <div class="muted">• <strong>SERP 验证的高意图词（{state_counts.get('HIGH_FIT', 0)}）</strong>：<code>{_esc(', '.join(high_fit_residuals) or '暂无')}</code><br>• <strong>实测拦截的跑偏陷阱</strong>：<code>{_esc(', '.join(drift_residuals) or '暂无')}</code></div>
+          <div class="arch-title">2. 领域模型 D · 实测残差 (R)</div>
+          <div class="muted">• <strong>实测高意图词</strong>：<code>{_esc(d_win)}</code><br>• <strong>实测跑偏陷阱</strong>：<code>{_esc(d_traps)}</code></div>
+        </div>
+        <div class="arch-item">
+          <div class="arch-title">3. 知识体系 KS → P0/P1 收敛</div>
+          <div class="muted">• <strong>核心设备词根</strong>：<code>{_esc(ks_devices)}</code><br>• <strong>目标买单角色</strong>：{_esc(ks_personas)}<br>• <strong>当前收敛</strong>：<b>P0 {prio_counts.get('P0', 0)} 个</b> / <b>P1 {prio_counts.get('P1', 0)} 个</b></div>
         </div>
       </div>
-      <div style="margin-top:16px"><h3>一层层扩词路径示例（种子词 → 扩出的真实词）</h3><div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示种子词到 Round 1/2 的扩词树</p>'}</div></div>
+      <div style="margin-top:16px"><h3>种子裂变路径示例（KS 种子 → Google 实测扩词）</h3><div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示扩词树</p>'}</div></div>
     </div>
     <div class="card">
       <h3>人类纠正 Episode 记录（最便宜的 P0 监督信号）</h3>

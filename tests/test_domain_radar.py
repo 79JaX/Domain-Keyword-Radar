@@ -22,6 +22,7 @@ from domain_keyword_radar.evaluator import (  # noqa: E402
     compute_gate_verdict,
     compute_keyword_priority,
     evaluate_serp_payload,
+    extract_residuals_into_d,
     has_foreign_geo,
     is_informational_question,
     matches_competitor_brand,
@@ -277,6 +278,23 @@ class DomainRadarTests(unittest.TestCase):
             competitor_domains=["tennantco.com"],
         )
         self.assertEqual(tier_cb, "DROP")
+
+    def test_domain_d_residual_feedback_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "d_loop.db")
+            pool = DomainPool(db_path)
+            try:
+                pool.set_meta("competitor_domains", ["tennantco.com"])
+                pool.ensure_scenario("s1")
+                pool.start_run("r1", "us", "en")
+                pool.upsert_keyword("warehouse cleaning robot", "s1", "seed", "r1", initial_state="HIGH_FIT")
+                pool.upsert_keyword("noisy drift term", "s1", "autocomplete", "r1", initial_state="DRIFT_RISK")
+                d_out = extract_residuals_into_d(pool)
+                self.assertEqual(d_out["version"], 1)
+                self.assertIn("warehouse cleaning robot", d_out["R_market_residuals"]["verified_winning_terms"])
+                self.assertIn("noisy drift term", d_out["R_market_residuals"]["drift_traps"])
+            finally:
+                pool.close()
 
 
 if __name__ == "__main__":
