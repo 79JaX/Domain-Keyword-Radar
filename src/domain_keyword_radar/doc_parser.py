@@ -226,4 +226,25 @@ def build_heuristic_playbook(
         "exclude_terms": exclude_terms,
         "competitor_domains": competitor_domains,
         "noise_domains": ["pinterest.com", "canva.com"],
+        "domain_architecture": {
+            "positioning": "Browser-based AI 3D Asset Generation & Web Inspection Workspace",
+            "capabilities": [
+                {"name": "Image to 3D & Text to 3D", "pain_point": "手工建模门槛高、周期长", "deliverable": "带 PBR 贴图或白模的 3D 资产"},
+                {"name": "High Detail & Smart Topology", "pain_point": "面数不可控、引擎直接导入卡顿", "deliverable": "低模拓扑 / 高细节双模式"},
+                {"name": "Native GLB & USDZ Export", "pain_point": "格式转换繁琐、AR 不兼容", "deliverable": "GLB 2.0 / Apple AR USDZ"},
+                {"name": "Zero-Install Web 3D Viewer & HF Sync", "pain_point": "本地软件重、HF 仓库预览割裂", "deliverable": "4 视图浏览器检视 + HF 双向互传"},
+            ],
+            "personas": [
+                {"role": "Game & Indie Developers", "focus": "道具/武器/角色原型、Smart Topology、GLB"},
+                {"role": "E-Commerce & Marketing", "focus": "商品图转 3D、PBR 贴图、Web/AR USDZ 展示"},
+                {"role": "Concept & Industrial Designers", "focus": "2D 草图转可旋转 3D 白模快速评审"},
+                {"role": "AI & Open-Source Builders", "focus": "Hugging Face 3D 模型在线预览与双向同步"},
+            ],
+            "intent_layers": [
+                {"layer": "L1 · Transactional (强购买/找工具)", "examples": "image to 3d model ai, ai 3d game asset generator, image to usdz converter ai"},
+                {"layer": "L2 · Workflow / Format (格式与管线)", "examples": "2d image to 3d glb, online glb usdz viewer, ai 3d model smart topology"},
+                {"layer": "L3 · Comparison (竞品对比)", "examples": "meshy alternative, tripo ai 3d price, rodin 3d"},
+                {"layer": "L4 · Noise Boundary (严格切掉)", "examples": "3d print, stl, autocad, solidworks, free no sign up"},
+            ],
+        },
     }

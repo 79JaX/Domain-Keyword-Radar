@@ -19,6 +19,7 @@ from .doc_parser import (
     load_product_document,
 )
 from .evaluator import match_negative_rule, matches_include_terms, run_expansion
+from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
 
@@ -48,6 +49,10 @@ def cmd_init(args: argparse.Namespace) -> None:
         pool.set_meta("include_terms", cfg.get("include_terms", []))
         pool.set_meta("competitor_domains", cfg.get("competitor_domains", []))
         pool.set_meta("noise_domains", cfg.get("noise_domains", []))
+        if "domain_architecture" in cfg:
+            pool.set_meta("domain_architecture", cfg["domain_architecture"])
+        if "target_markets" in cfg:
+            pool.set_meta("target_markets", cfg["target_markets"])
 
         for term in cfg.get("exclude_terms", []):
             pool.add_negative_rule(
@@ -474,6 +479,22 @@ def cmd_ledger(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_probe_markets(args: argparse.Namespace) -> None:
+    api_key = args.api_key.strip() or os.environ.get("SERPER_API_KEY", "").strip()
+    if not api_key and args.env_file.strip():
+        api_key = load_api_key_from_env_file(args.env_file.strip())
+    if not api_key:
+        raise SystemExit(
+            "Missing Serper API key. Pass --api-key, --env-file, or set SERPER_API_KEY."
+        )
+    pool = DomainPool(args.db)
+    try:
+        res = probe_markets(pool=pool, api_key=api_key)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any]:
     pool = DomainPool(db_path)
     try:
@@ -483,6 +504,10 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
         pool.set_meta("include_terms", cfg.get("include_terms", []))
         pool.set_meta("competitor_domains", cfg.get("competitor_domains", []))
         pool.set_meta("noise_domains", cfg.get("noise_domains", []))
+        if "domain_architecture" in cfg:
+            pool.set_meta("domain_architecture", cfg["domain_architecture"])
+        if "target_markets" in cfg:
+            pool.set_meta("target_markets", cfg["target_markets"])
 
         for term in cfg.get("exclude_terms", []):
             pool.add_negative_rule(
@@ -683,6 +708,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--db", required=True)
     p_srv.add_argument("--port", type=int, default=8765)
     p_srv.set_defaults(func=cmd_serve)
+
+    p_mkt = sub.add_parser("probe-markets", help="Probe multi-country opportunities via Autocomplete + Serper")
+    p_mkt.add_argument("--db", required=True)
+    p_mkt.add_argument("--env-file", default="serperkey.env")
+    p_mkt.add_argument("--api-key", default="")
+    p_mkt.set_defaults(func=cmd_probe_markets)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),

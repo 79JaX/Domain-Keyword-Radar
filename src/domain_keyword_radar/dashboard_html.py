@@ -1,9 +1,8 @@
-"""Self-contained interactive HTML frontend generator for Domain Keyword Radar."""
+"""Executive-grade interactive HTML frontend for Domain Keyword Radar."""
 
 from __future__ import annotations
 
 import html
-import json
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -30,10 +29,10 @@ def _fetch_keyword_evidences(pool: DomainPool) -> dict[int, list[dict[str, Any]]
 
 def _build_ad_recommendations(
     keywords: list[dict[str, Any]], rules: list[dict[str, Any]]
-) -> tuple[dict[str, list[dict[str, str]]], list[str]]:
-    """Group high-fit commercial keywords into Ad Groups and build negative list."""
-    ad_groups: dict[str, list[dict[str, str]]] = defaultdict(list)
-    soft_c_noise = ("free", "no sign up", "reddit", "open source", "local")
+) -> tuple[dict[tuple[str, str], list[dict[str, str]]], list[str]]:
+    """Group commercial keywords by (gl, scenario) and compile negative keyword list."""
+    ad_groups: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+    soft_c_noise = ("free", "no sign up", "reddit", "open source", "local", "gratis", "kostenlos", "無料")
 
     for kw in keywords:
         if kw["state"] not in {"HIGH_FIT", "MEDIUM_FIT"}:
@@ -42,8 +41,8 @@ def _build_ad_recommendations(
         lower = text.lower()
         if any(tok in lower for tok in soft_c_noise):
             continue
-        match_type = "Exact [ ]" if kw["state"] == "HIGH_FIT" and len(text.split()) <= 5 else 'Phrase " "'
-        ad_groups[kw["scenario_id"]].append(
+        match_type = "[Exact]" if kw["state"] == "HIGH_FIT" and len(text.split()) <= 5 else '"Phrase"'
+        ad_groups[(kw["gl"].upper(), kw["scenario_id"])].append(
             {
                 "keyword": text,
                 "state": kw["state"],
@@ -53,19 +52,21 @@ def _build_ad_recommendations(
         )
 
     negatives = [r["pattern"] for r in rules]
-    for extra in ("free", "no sign up", "reddit", "crack", "tutorial"):
+    for extra in ("free", "no sign up", "reddit", "crack", "tutorial", "kostenlos", "無料"):
         if extra not in negatives:
             negatives.append(extra)
     return dict(ad_groups), negatives
 
 
 def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
-    """Render a standalone interactive HTML dashboard from the DomainPool."""
+    """Render a modern, executive-grade standalone HTML dashboard."""
     product_name = pool.get_meta("product_name", "Product Domain Model")
+    arch = pool.get_meta("domain_architecture", {}) or {}
     keywords = pool.list_keywords()
     runs = pool.list_runs()
     competitors = pool.get_competitor_summary()
     rules = pool.list_negative_rules()
+    countries = pool.list_country_profiles()
     evidences_by_kw = _fetch_keyword_evidences(pool)
 
     total_kw = len(keywords)
@@ -78,76 +79,126 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         or k["last_snapshot_id"] is not None
     )
     state_counts = Counter(k["state"] for k in keywords)
+    country_codes = sorted({k["gl"].upper() for k in keywords})
     ad_groups, negatives = _build_ad_recommendations(keywords, rules)
     latest_verdict = runs[0]["gate_verdict"] if runs else "PENDING"
     has_volume_data = any(k["search_volume"] is not None for k in keywords)
 
+    # 1. Country Opportunity Rows
+    country_cards = []
+    for c in countries:
+        tier_cls = "tier1" if "Tier 1" in c["tier"] else ("tier2" if "Tier 2" in c["tier"] else "tier3")
+        score = float(c["market_score"])
+        country_cards.append(
+            f"<div class='mkt-card'>"
+            f"<div class='mkt-head'><div><strong>{_esc(c['country_name'])}</strong> "
+            f"<span class='pill'>{_esc(c['gl'].upper())}/{_esc(c['hl'])}</span></div>"
+            f"<span class='tier {tier_cls}'>{_esc(c['tier'])}</span></div>"
+            f"<div class='score-row'><div class='bar-bg'><div class='bar-fill' style='width:{min(100, score)}%'></div></div>"
+            f"<span class='score-num'>{score:.1f}</span></div>"
+            f"<div class='mkt-metrics'>竞品命中: <b>{c['competitor_hits']}</b> · 本土下拉词: <b>{c['autocomplete_count']}</b> · 实时广告: <b>{c['ads_detected']}</b></div>"
+            f"<div class='muted'>{_esc(c['rationale'])}</div>"
+            f"</div>"
+        )
+
+    # 2. Domain Architecture HTML
+    cap_cards = "".join(
+        f"<div class='arch-item'><div class='arch-title'>{_esc(c.get('name',''))}</div>"
+        f"<div class='muted'>痛点: {_esc(c.get('pain_point',''))}</div>"
+        f"<div class='arch-out'>交付: {_esc(c.get('deliverable',''))}</div></div>"
+        for c in arch.get("capabilities", [])
+    )
+    persona_cards = "".join(
+        f"<div class='arch-item'><div class='arch-title'>{_esc(p.get('role',''))}</div>"
+        f"<div class='muted'>{_esc(p.get('focus',''))}</div></div>"
+        for p in arch.get("personas", [])
+    )
+    intent_cards = "".join(
+        f"<div class='arch-item'><div class='arch-title'>{_esc(i.get('layer',''))}</div>"
+        f"<div class='muted'><code>{_esc(i.get('examples',''))}</code></div></div>"
+        for i in arch.get("intent_layers", [])
+    )
+
+    max_comp_hits = max((c["kw_count"] for c in competitors), default=1)
+    comp_bars = "".join(
+        f"<div class='comp-row'><div class='comp-name'><code>{_esc(c['domain'])}</code></div>"
+        f"<div class='bar-bg'><div class='bar-fill emerald' style='width:{round(c['kw_count']/max_comp_hits*100,1)}%'></div></div>"
+        f"<div class='comp-stat'>{c['kw_count']} 词 / {c['hit_count']} 次</div></div>"
+        for c in competitors[:12]
+    )
+
+    # 3. Keyword & Evidence Rows
     kw_table_rows = []
     for k in keywords:
         kw_id = int(k["keyword_id"])
-        evs = evidences_by_kw.get(kw_id, [])[:4]
-        ev_parts = [
-            f"<span class='tag'>{_esc(k['source_type'])}</span>"
-        ]
+        evs = evidences_by_kw.get(kw_id, [])[:3]
+        ev_parts = [f"<span class='pill'>{_esc(k['source_type'])}</span>"]
         if k["parent_keyword"]:
-            ev_parts.append(f"<div class='muted'>Parent: {_esc(k['parent_keyword'])}</div>")
+            ev_parts.append(f"<span class='muted'> ← {_esc(k['parent_keyword'])}</span>")
         if k["last_snapshot_id"]:
-            ev_parts.append(f"<div class='muted'>SERP Snapshot #{k['last_snapshot_id']}</div>")
+            ev_parts.append(f" <span class='pill'>Snap #{k['last_snapshot_id']}</span>")
         for ev in evs:
             badge = "comp" if ev["is_competitor"] else ("noise" if ev["is_noise"] else "org")
-            label = ev["domain"] or ev["url"][:40]
+            label = ev["domain"] or ev["url"][:32]
             ev_parts.append(
-                f"<div><span class='badge {badge}'>{_esc(label)}</span> "
-                f"<a href='{_esc(ev['url'])}' target='_blank' rel='noopener'>{_esc(ev['title'][:48] or ev['url'][:48])}</a></div>"
+                f"<div class='ev-link'><span class='badge {badge}'>{_esc(label)}</span> "
+                f"<a href='{_esc(ev['url'])}' target='_blank' rel='noopener'>{_esc((ev['title'] or ev['url'])[:56])}</a></div>"
             )
         vol = "UNKNOWN" if k["search_volume"] is None else str(k["search_volume"])
         cpc = "UNKNOWN" if k["cpc_micros"] is None else f"${k['cpc_micros']/1_000_000:.2f}"
         rule_html = f"<div class='muted'>{_esc(k['rule_code'])}</div>" if k["rule_code"] else ""
         kw_table_rows.append(
-            f"<tr data-state='{_esc(k['state'])}' data-scenario='{_esc(k['scenario_id'])}'>"
+            f"<tr data-state='{_esc(k['state'])}' data-gl='{_esc(k['gl'].upper())}'>"
             f"<td><strong>{_esc(k['keyword_display'])}</strong></td>"
+            f"<td><span class='pill'>{_esc(k['gl'].upper())}/{_esc(k['hl'])}</span></td>"
             f"<td><code>{_esc(k['scenario_id'])}</code></td>"
             f"<td><span class='state state-{_esc(k['state'])}'>{_esc(k['state'])}</span>{rule_html}</td>"
             f"<td>{''.join(ev_parts)}</td>"
-            f"<td>{vol} / {cpc}</td>"
+            f"<td class='num'>{vol} / {cpc}</td>"
             f"</tr>"
         )
 
+    gl_options = "".join(f"<option value='{_esc(g)}'>{_esc(g)}</option>" for g in country_codes)
+
+    # 4. Ad Groups
     ad_group_cards = []
-    for scenario_id, items in ad_groups.items():
-        li_items = "".join(
-            f"<li><code>{_esc(i['match_type'])}</code> <strong>{_esc(i['keyword'])}</strong> "
-            f"<span class='muted'>({_esc(i['state'])}, Vol: {_esc(i['volume'])})</span></li>"
+    for (gl_code, scenario_id), items in sorted(ad_groups.items()):
+        plain_lines = "\n".join(
+            f"[{i['keyword']}]" if i["match_type"].startswith("[") else f"\"{i['keyword']}\""
             for i in items[:15]
         )
+        li_items = "".join(
+            f"<li><span class='pill'>{_esc(i['match_type'])}</span> <strong>{_esc(i['keyword'])}</strong> "
+            f"<span class='muted'>({_esc(i['state'])})</span></li>"
+            for i in items[:12]
+        )
         ad_group_cards.append(
-            f"<div class='subcard'><h4>Ad Group: <code>{_esc(scenario_id)}</code> ({len(items)} 推荐词)</h4>"
+            f"<div class='ad-card'><div class='ad-head'><h4>[{_esc(gl_code)}] {_esc(scenario_id)} "
+            f"<span class='muted'>({len(items)} 词)</span></h4>"
+            f"<button class='copy-btn' onclick='copyText(this)' data-copy='{_esc(plain_lines)}'>复制词包</button></div>"
             f"<ul>{li_items}</ul></div>"
         )
 
     run_rows = "".join(
-        f"<tr><td><code>{_esc(r['run_id'])}</code></td><td>{_esc(r['gl'])}/{_esc(r['hl'])}</td>"
-        f"<td>{r['api_calls']}</td><td>{r['discovered_count']}</td><td>{r['high_fit_count']}</td>"
-        f"<td>{r['drift_count']}</td><td>{r['rejected_count']}</td>"
-        f"<td><span class='tag'>{_esc(r['gate_verdict'])}</span></td></tr>"
+        f"<tr><td><code>{_esc(r['run_id'])}</code></td><td>{_esc(r['gl'].upper())}/{_esc(r['hl'])}</td>"
+        f"<td class='num'>{r['api_calls']}</td><td class='num'>{r['discovered_count']}</td>"
+        f"<td class='num'>{r['high_fit_count']}</td><td class='num'>{r['drift_count']}</td>"
+        f"<td class='num'>{r['rejected_count']}</td><td><span class='pill'>{_esc(r['gate_verdict'])}</span></td></tr>"
         for r in runs
-    )
-
-    comp_rows = "".join(
-        f"<tr><td><code>{_esc(c['domain'])}</code></td><td>{c['kw_count']}</td><td>{c['hit_count']}</td></tr>"
-        for c in competitors[:15]
     )
 
     rule_rows = "".join(
         f"<tr><td><code>{_esc(r['pattern'])}</code></td><td><code>{_esc(r['rule_code'])}</code></td>"
-        f"<td>{r['hit_count']}</td><td>{_esc(r['reason'])}</td></tr>"
+        f"<td class='num'>{r['hit_count']}</td><td class='muted'>{_esc(r['reason'])}</td></tr>"
         for r in rules
     )
 
+    tier1_list = ", ".join(c["gl"].upper() for c in countries if "Tier 1" in c["tier"]) or "US"
+    tier2_list = ", ".join(c["gl"].upper() for c in countries if "Tier 2" in c["tier"]) or "DE, JP, GB"
     strategy_note = (
-        "已检测到真实 Ads 搜索量数据，可优先按高搜索量 + HIGH_FIT 词放量。"
+        "已导入真实 Ads 搜索量数据，可按高搜索量 + HIGH_FIT 词放量。"
         if has_volume_data
-        else "当前库内尚未导入 Google Ads 搜索量（所有词均为 UNKNOWN），建议按下方冷启动策略先用小预算跑出第一批 Search Terms。"
+        else "当前库内尚未导入 Google Ads 搜索量（所有词均为 UNKNOWN），建议优先在 Tier 1 国家用小预算跑出第一批 Search Terms。"
     )
 
     html_doc = f"""<!doctype html>
@@ -157,72 +208,132 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_esc(product_name)} — Domain Keyword Radar</title>
 <style>
-  :root {{ --bg:#0b1120; --card:#111827; --sub:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --green:#22c55e; --red:#ef4444; --amber:#f59e0b; }}
+  :root {{ --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --indigo:#4f46e5; --sky:#0ea5e9; --emerald:#10b981; --amber:#f59e0b; --rose:#ef4444; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }}
-  header {{ background:linear-gradient(135deg,#0f172a,#1e293b); padding:24px 32px; border-bottom:1px solid #334155; }}
-  header h1 {{ margin:0 0 6px; font-size:22px; }}
-  header p {{ margin:0; color:var(--muted); font-size:14px; }}
-  main {{ max-width:1280px; margin:24px auto; padding:0 20px 60px; }}
-  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin-bottom:20px; }}
-  .kpi {{ background:var(--card); border:1px solid #1f2937; border-radius:12px; padding:16px; }}
-  .kpi .label {{ color:var(--muted); font-size:12px; text-transform:uppercase; }}
-  .kpi .val {{ font-size:24px; font-weight:700; margin-top:4px; color:var(--accent); }}
-  .tabs {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px; }}
-  .tab {{ background:var(--sub); color:var(--text); border:1px solid #334155; border-radius:8px; padding:8px 14px; cursor:pointer; font-size:14px; }}
-  .tab.active {{ background:var(--accent); color:#0b1120; font-weight:600; border-color:var(--accent); }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }}
+  header {{ background:#ffffff; border-bottom:1px solid var(--border); padding:20px 32px; position:sticky; top:0; z-index:20; }}
+  .head-wrap {{ max-width:1320px; margin:0 auto; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }}
+  header h1 {{ margin:0; font-size:20px; font-weight:700; letter-spacing:-0.01em; }}
+  header p {{ margin:2px 0 0; color:var(--muted); font-size:13px; }}
+  .nav-tabs {{ display:flex; gap:6px; flex-wrap:wrap; }}
+  .tab {{ background:#f1f5f9; color:#334155; border:1px solid transparent; border-radius:8px; padding:8px 14px; cursor:pointer; font-size:13px; font-weight:600; transition:all .15s; }}
+  .tab:hover {{ background:#e2e8f0; }}
+  .tab.active {{ background:var(--indigo); color:#ffffff; }}
+  main {{ max-width:1320px; margin:24px auto; padding:0 24px 64px; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; margin-bottom:22px; }}
+  .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; box-shadow:0 1px 2px rgba(15,23,42,.04); }}
+  .kpi .label {{ color:var(--muted); font-size:12px; font-weight:600; }}
+  .kpi .val {{ font-size:26px; font-weight:700; margin-top:6px; color:var(--text); font-variant-numeric:tabular-nums; }}
+  .kpi .sub {{ font-size:12px; color:var(--muted); margin-top:2px; }}
   .panel {{ display:none; }}
   .panel.active {{ display:block; }}
-  .card {{ background:var(--card); border:1px solid #1f2937; border-radius:12px; padding:20px; margin-bottom:18px; }}
-  .subcard {{ background:var(--sub); border-radius:10px; padding:14px 16px; margin-bottom:12px; }}
-  h2,h3,h4 {{ margin-top:0; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; margin-bottom:18px; box-shadow:0 1px 3px rgba(15,23,42,.04); }}
+  .card h2,.card h3 {{ margin:0 0 14px; font-size:16px; }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); gap:18px; }}
+  .grid-3 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:14px; }}
+  .mkt-card,.ad-card,.arch-item {{ border:1px solid var(--border); border-radius:10px; padding:14px 16px; background:#fcfdff; }}
+  .mkt-head,.ad-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }}
+  .score-row {{ display:flex; align-items:center; gap:10px; margin:8px 0; }}
+  .bar-bg {{ flex:1; height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden; }}
+  .bar-fill {{ height:100%; background:linear-gradient(90deg,var(--indigo),var(--sky)); border-radius:999px; }}
+  .bar-fill.emerald {{ background:linear-gradient(90deg,#059669,#34d399); }}
+  .score-num {{ font-weight:700; font-size:14px; color:var(--indigo); width:38px; text-align:right; }}
+  .mkt-metrics {{ font-size:12px; color:#334155; margin-bottom:6px; }}
+  .tier {{ padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }}
+  .tier1 {{ background:#dcfce7; color:#15803d; }}
+  .tier2 {{ background:#e0f2fe; color:#0369a1; }}
+  .tier3 {{ background:#f1f5f9; color:#475569; }}
+  .arch-title {{ font-weight:700; font-size:14px; margin-bottom:4px; color:var(--text); }}
+  .arch-out {{ font-size:12px; color:var(--indigo); font-weight:600; margin-top:4px; }}
+  .comp-row {{ display:grid; grid-template-columns:150px 1fr 110px; align-items:center; gap:12px; margin-bottom:10px; font-size:13px; }}
+  .comp-stat {{ text-align:right; color:var(--muted); font-size:12px; }}
   table {{ width:100%; border-collapse:collapse; font-size:13px; }}
-  th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid #1f2937; vertical-align:top; }}
-  th {{ color:var(--muted); font-weight:600; }}
-  code {{ background:#1e293b; padding:2px 6px; border-radius:4px; font-size:12px; color:#7dd3fc; }}
-  a {{ color:#7dd3fc; text-decoration:none; }}
+  th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:top; }}
+  th {{ color:var(--muted); font-weight:600; font-size:12px; background:#f8fafc; }}
+  td.num {{ font-variant-numeric:tabular-nums; white-space:nowrap; }}
+  code {{ background:#f1f5f9; color:#3730a3; padding:2px 6px; border-radius:5px; font-size:12px; }}
+  a {{ color:var(--indigo); text-decoration:none; }}
   a:hover {{ text-decoration:underline; }}
   .muted {{ color:var(--muted); font-size:12px; }}
-  .tag,.badge,.state {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }}
-  .tag {{ background:#1e293b; color:#cbd5e1; }}
-  .badge.comp {{ background:rgba(34,197,94,.18); color:#4ade80; }}
-  .badge.noise {{ background:rgba(239,68,68,.18); color:#f87171; }}
-  .badge.org {{ background:rgba(148,163,184,.15); color:#cbd5e1; }}
-  .state-HIGH_FIT {{ background:rgba(34,197,94,.2); color:#4ade80; }}
-  .state-MEDIUM_FIT {{ background:rgba(56,189,248,.2); color:#38bdf8; }}
-  .state-DISCOVERED {{ background:rgba(148,163,184,.2); color:#cbd5e1; }}
-  .state-DRIFT_RISK {{ background:rgba(245,158,11,.2); color:#fbbf24; }}
-  .state-REJECTED {{ background:rgba(239,68,68,.2); color:#f87171; }}
-  .filters {{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px; }}
-  input,select,textarea {{ background:var(--sub); color:var(--text); border:1px solid #334155; border-radius:8px; padding:8px 10px; font-size:13px; }}
-  textarea {{ width:100%; min-height:90px; font-family:monospace; }}
+  .pill {{ display:inline-block; background:#f1f5f9; color:#334155; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }}
+  .badge,.state {{ display:inline-block; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:600; }}
+  .badge.comp {{ background:#dcfce7; color:#15803d; }}
+  .badge.noise {{ background:#fee2e2; color:#b91c1c; }}
+  .badge.org {{ background:#f1f5f9; color:#475569; }}
+  .ev-link {{ margin-top:3px; font-size:12px; }}
+  .state-HIGH_FIT {{ background:#dcfce7; color:#15803d; }}
+  .state-MEDIUM_FIT {{ background:#e0f2fe; color:#0369a1; }}
+  .state-DISCOVERED {{ background:#f1f5f9; color:#475569; }}
+  .state-DRIFT_RISK {{ background:#fef3c7; color:#b45309; }}
+  .state-REJECTED {{ background:#fee2e2; color:#b91c1c; }}
+  .filters {{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }}
+  input,select {{ background:#fff; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:13px; }}
+  textarea {{ width:100%; min-height:95px; border:1px solid var(--border); border-radius:8px; padding:10px; font-family:monospace; font-size:12px; background:#f8fafc; }}
+  .copy-btn {{ background:#eef2ff; color:var(--indigo); border:1px solid #c7d2fe; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; cursor:pointer; }}
+  .copy-btn:hover {{ background:#e0e7ff; }}
 </style>
 </head>
 <body>
 <header>
-  <h1>{_esc(product_name)} — Domain Keyword Radar</h1>
-  <p>产品领域模型 · 真实 Google 检索证据链 · 实际投放推荐与 Google Ads 策略</p>
+  <div class="head-wrap">
+    <div>
+      <h1>{_esc(product_name)}</h1>
+      <p>Domain Keyword Radar · 国家推荐 · 产品领域模型 · 真实检索证据 · 投放策略</p>
+    </div>
+    <div class="nav-tabs">
+      <button class="tab active" onclick="showTab('markets', this)">1. 推荐投放国家</button>
+      <button class="tab" onclick="showTab('model', this)">2. 产品领域模型</button>
+      <button class="tab" onclick="showTab('kw', this)">3. 关键词与证据链</button>
+      <button class="tab" onclick="showTab('ads', this)">4. 实际投放推荐</button>
+      <button class="tab" onclick="showTab('strategy', this)">5. Google 投放策略</button>
+    </div>
+  </div>
 </header>
+
 <main>
   <section class="kpis">
-    <div class="kpi"><div class="label">总关键词</div><div class="val">{total_kw}</div></div>
-    <div class="kpi"><div class="label">HIGH_FIT (真竞品验证)</div><div class="val">{state_counts.get('HIGH_FIT', 0)}</div></div>
-    <div class="kpi"><div class="label">证据完整率</div><div class="val">{with_ev}/{total_kw}</div></div>
-    <div class="kpi"><div class="label">已拦截噪音词</div><div class="val">{state_counts.get('REJECTED', 0)}</div></div>
-    <div class="kpi"><div class="label">最新门控结论</div><div class="val" style="font-size:16px">{_esc(latest_verdict)}</div></div>
+    <div class="kpi"><div class="label">覆盖国家 / 市场</div><div class="val">{len(countries) or len(country_codes)}</div><div class="sub">{_esc(', '.join(country_codes))}</div></div>
+    <div class="kpi"><div class="label">真实检索词总数</div><div class="val">{total_kw}</div><div class="sub">证据完整率 {with_ev}/{total_kw}</div></div>
+    <div class="kpi"><div class="label">HIGH_FIT (真竞品验证)</div><div class="val" style="color:var(--emerald)">{state_counts.get('HIGH_FIT', 0)}</div><div class="sub">已匹配同赛道竞品</div></div>
+    <div class="kpi"><div class="label">Fail-Closed 拦截</div><div class="val" style="color:var(--rose)">{state_counts.get('REJECTED', 0)}</div><div class="sub">噪音规则 {len(rules)} 条</div></div>
+    <div class="kpi"><div class="label">最新门控结论</div><div class="val" style="font-size:16px;color:var(--indigo)">{_esc(latest_verdict)}</div><div class="sub">迭代轮次 {len(runs)} 次</div></div>
   </section>
 
-  <div class="tabs">
-    <button class="tab active" onclick="showTab('kw', this)">1. 关键词与证据链</button>
-    <button class="tab" onclick="showTab('model', this)">2. 领域模型与迭代台账</button>
-    <button class="tab" onclick="showTab('ads', this)">3. 实际投放推荐</button>
-    <button class="tab" onclick="showTab('strategy', this)">4. Google 投放策略</button>
-  </div>
+  <section id="tab-markets" class="panel active">
+    <div class="card">
+      <h2>推荐投放国家矩阵（基于实时 Google SERP 竞品密度 + 本土 Autocomplete 深度 + 广告竞争度）</h2>
+      <div class="grid-3">{''.join(country_cards) or '<p class="muted">尚未运行多国家探测，请运行 probe-markets。</p>'}</div>
+    </div>
+  </section>
 
-  <section id="tab-kw" class="panel active card">
-    <h3>关键词池与 SERP 证据链</h3>
+  <section id="tab-model" class="panel">
+    <div class="card">
+      <h2>产品领域模型蓝图 (Product Domain Model)</h2>
+      <p class="muted">定位：{_esc(arch.get('positioning', product_name))}</p>
+      <div class="grid-2">
+        <div><h3>核心能力 → 痛点 → 交付物</h3><div class="grid-3">{cap_cards or '<p class="muted">暂无架构配置</p>'}</div></div>
+        <div><h3>目标买家画像与诉求</h3><div class="grid-3">{persona_cards or '<p class="muted">暂无画像配置</p>'}</div></div>
+      </div>
+      <div style="margin-top:18px"><h3>搜索意图分层与否定边界</h3><div class="grid-2">{intent_cards or '<p class="muted">暂无分层配置</p>'}</div></div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><h3>同赛道竞品 SERP 占领分布</h3>{comp_bars or '<p class="muted">暂无竞品数据</p>'}</div>
+      <div class="card"><h3>迭代台账 (Iteration Ledger)</h3>
+        <table><thead><tr><th>Run ID</th><th>市场</th><th>Calls</th><th>新词</th><th>HIGH</th><th>跑偏</th><th>拦截</th><th>门控</th></tr></thead>
+        <tbody>{run_rows}</tbody></table>
+      </div>
+    </div>
+    <div class="card"><h3>Fail-Closed 否定边界规则池</h3>
+      <table><thead><tr><th>词根模式</th><th>规则代码</th><th>命中数</th><th>拦截原因</th></tr></thead>
+      <tbody>{rule_rows}</tbody></table>
+    </div>
+  </section>
+
+  <section id="tab-kw" class="panel card">
+    <h2>全量关键词池与 Google 检索证据链</h2>
     <div class="filters">
-      <input id="qFilter" placeholder="搜索关键词..." oninput="filterRows()">
+      <input id="qFilter" placeholder="搜索关键词 / 竞品域名..." oninput="filterRows()">
+      <select id="gFilter" onchange="filterRows()"><option value="">全部国家</option>{gl_options}</select>
       <select id="sFilter" onchange="filterRows()">
         <option value="">全部状态</option>
         <option value="HIGH_FIT">HIGH_FIT</option>
@@ -233,67 +344,43 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       </select>
     </div>
     <table id="kwTable">
-      <thead><tr><th>关键词</th><th>场景</th><th>状态</th><th>证据来源 &amp; 竞品 SERP</th><th>月搜索量 / CPC</th></tr></thead>
+      <thead><tr><th>关键词</th><th>国家</th><th>场景</th><th>状态</th><th>真实来源 &amp; SERP 竞品证据</th><th>月搜索量 / CPC</th></tr></thead>
       <tbody>{''.join(kw_table_rows)}</tbody>
     </table>
   </section>
 
-  <section id="tab-model" class="panel">
-    <div class="card">
-      <h3>迭代台账 (Iteration Ledger)</h3>
-      <table><thead><tr><th>Run ID</th><th>市场</th><th>API 调用</th><th>新发现</th><th>HIGH_FIT</th><th>跑偏</th><th>拦截</th><th>门控</th></tr></thead>
-      <tbody>{run_rows}</tbody></table>
-    </div>
-    <div class="card">
-      <h3>同赛道竞品 SERP 占领榜</h3>
-      <table><thead><tr><th>竞品域名</th><th>覆盖关键词数</th><th>SERP 命中次数</th></tr></thead>
-      <tbody>{comp_rows or '<tr><td colspan="3" class="muted">暂无竞品命中记录</td></tr>'}</tbody></table>
-    </div>
-    <div class="card">
-      <h3>否定边界规则池 (Fail-Closed Negative Rules)</h3>
-      <table><thead><tr><th>词根模式</th><th>规则代码</th><th>命中次数</th><th>原因</th></tr></thead>
-      <tbody>{rule_rows}</tbody></table>
-    </div>
-  </section>
-
   <section id="tab-ads" class="panel">
     <div class="card">
-      <h3>推荐广告组拆分（已自动过滤 free / no sign up 等白嫖词）</h3>
-      {''.join(ad_group_cards) or '<p class="muted">暂无可推荐的 HIGH_FIT / MEDIUM_FIT 词，请先运行 expand。</p>'}
+      <h2>按国家 × 场景拆分的 Ad Group 推荐词包</h2>
+      <div class="grid-2">{''.join(ad_group_cards) or '<p class="muted">暂无推荐词包。</p>'}</div>
     </div>
     <div class="card">
-      <h3>Google Ads 首批否定关键词（可直接复制导入）</h3>
+      <div class="ad-head"><h3>Google Ads 首批否定关键词（全系列通用）</h3>
+      <button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(chr(10).join(negatives))}">复制全部否定词</button></div>
       <textarea readonly>{_esc(chr(10).join(negatives))}</textarea>
     </div>
   </section>
 
   <section id="tab-strategy" class="panel card">
-    <h3>Google Ads 分阶段投放策略</h3>
-    <p><strong>当前数据状态：</strong>{_esc(strategy_note)}</p>
-    <div class="subcard">
-      <h4>Phase 1：冷启动小预算验证（第 1–14 天）</h4>
-      <ul>
-        <li><strong>匹配方式</strong>：仅用 <code>[Exact 完全匹配]</code> 和 <code>"Phrase 词组匹配"</code>，严禁开启 Broad Match（广泛匹配）。</li>
-        <li><strong>出价策略</strong>：采用 <em>Maximize Clicks（尽可能争取更多点击次数）+ 设置 CPC 上限</em>，先用小预算稳定拿到点击与 Search Terms 数据。</li>
-        <li><strong>必做动作</strong>：提前导入左侧「否定关键词清单」，避免积分/订阅制产品被免费党、3D 打印或 CAD 用户吃掉预算。</li>
-      </ul>
-    </div>
-    <div class="subcard">
-      <h4>Phase 2：Search Terms 回流与领域模型自迭代（第 14 天起）</h4>
-      <ul>
-        <li>从 Google Ads 后台导出 <strong>Search Terms 报告 CSV</strong> 与 <strong>Keyword Planner 数据</strong>。</li>
-        <li>运行 <code>domain-radar ingest-csv</code> 回流库内，把真实有曝光但跑偏的词用 <code>add-rule</code> 沉淀进否定规则池，把高 CTR / 有微转化的词喂回下一轮 <code>expand</code>。</li>
-      </ul>
-    </div>
-    <div class="subcard">
-      <h4>Phase 3：扩量与多国家复制（US → DE / JP / UK）</h4>
-      <ul>
-        <li>仅对达到 <code>PROMOTE_AND_SCALE</code> 门控的广告组提高预算，并切换至 <em>Maximize Conversions（尽可能提高转化次数）</em>。</li>
-        <li>按地区语言重新运行 <code>expand --gl de --hl de</code> / <code>--gl jp --hl ja</code>，独立建组投放本地化落地页。</li>
-      </ul>
+    <h2>Google Ads 分阶段投放策略</h2>
+    <p><strong>数据状态：</strong>{_esc(strategy_note)}</p>
+    <div class="grid-3">
+      <div class="arch-item">
+        <div class="arch-title">Phase 1 · Tier 1 国家冷启动（第 1–14 天）</div>
+        <div class="muted">优先国家：<code>{_esc(tier1_list)}</code><br>只开 <code>[Exact]</code> 和 <code>"Phrase"</code>，严禁 Broad Match；出价用 <em>Maximize Clicks + CPC 上限</em>，先拿真实 Search Terms。</div>
+      </div>
+      <div class="arch-item">
+        <div class="arch-title">Phase 2 · Search Terms 回流自迭代（第 14 天）</div>
+        <div class="muted">导出 Search Terms 与 Keyword Planner CSV，通过 <code>ingest-csv</code> 替换 <code>UNKNOWN</code>，跑偏词用 <code>add-rule</code> 永久沉淀进否定规则池。</div>
+      </div>
+      <div class="arch-item">
+        <div class="arch-title">Phase 3 · Tier 2 本土化复制与扩量</div>
+        <div class="muted">次优国家：<code>{_esc(tier2_list)}</code><br>用本土母语关键词独立建组并匹配对应语言落地页，达标组切换至 <em>Maximize Conversions</em>。</div>
+      </div>
     </div>
   </section>
 </main>
+
 <script>
 function showTab(id, btn) {{
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
@@ -303,12 +390,20 @@ function showTab(id, btn) {{
 }}
 function filterRows() {{
   const q = document.getElementById('qFilter').value.toLowerCase();
+  const g = document.getElementById('gFilter').value;
   const s = document.getElementById('sFilter').value;
   document.querySelectorAll('#kwTable tbody tr').forEach(tr => {{
     const text = tr.innerText.toLowerCase();
-    const state = tr.getAttribute('data-state');
-    const ok = (!q || text.includes(q)) && (!s || state === s);
-    tr.style.display = ok ? '' : 'none';
+    const gl = tr.getAttribute('data-gl');
+    const st = tr.getAttribute('data-state');
+    tr.style.display = ((!q || text.includes(q)) && (!g || gl === g) && (!s || st === s)) ? '' : 'none';
+  }});
+}}
+function copyText(btn) {{
+  navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(() => {{
+    const old = btn.innerText;
+    btn.innerText = '已复制';
+    setTimeout(() => btn.innerText = old, 1200);
   }});
 }}
 </script>

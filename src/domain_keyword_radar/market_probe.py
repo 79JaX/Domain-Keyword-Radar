@@ -1,0 +1,216 @@
+"""Multi-country market opportunity probe & localization engine."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Callable
+
+from .evaluator import evaluate_serp_payload, match_negative_rule
+from .pools import DomainPool
+from .providers import call_serper, fetch_google_autocomplete, normalize_gl
+
+
+DEFAULT_MARKETS: list[dict[str, Any]] = [
+    {
+        "gl": "us",
+        "hl": "en",
+        "country_name": "United States (美国)",
+        "seeds": ["image to 3d model ai", "text to 3d model generator"],
+        "purchasing_power": 1.0,
+    },
+    {
+        "gl": "gb",
+        "hl": "en",
+        "country_name": "United Kingdom (英国)",
+        "seeds": ["image to 3d model ai", "ai 3d model generator pbr"],
+        "purchasing_power": 0.9,
+    },
+    {
+        "gl": "de",
+        "hl": "de",
+        "country_name": "Germany (德国)",
+        "seeds": ["bild zu 3d modell ki", "text zu 3d modell ki"],
+        "purchasing_power": 0.9,
+    },
+    {
+        "gl": "jp",
+        "hl": "ja",
+        "country_name": "Japan (日本)",
+        "seeds": ["画像から3dモデル ai", "テキストから3dモデル 生成"],
+        "purchasing_power": 0.88,
+    },
+    {
+        "gl": "ca",
+        "hl": "en",
+        "country_name": "Canada (加拿大)",
+        "seeds": ["image to 3d model ai", "ai 3d game asset generator"],
+        "purchasing_power": 0.85,
+    },
+    {
+        "gl": "au",
+        "hl": "en",
+        "country_name": "Australia (澳大利亚)",
+        "seeds": ["image to 3d model ai", "product photo to 3d model"],
+        "purchasing_power": 0.85,
+    },
+    {
+        "gl": "fr",
+        "hl": "fr",
+        "country_name": "France (法国)",
+        "seeds": ["image en modele 3d ia", "generateur 3d ia"],
+        "purchasing_power": 0.82,
+    },
+]
+
+
+def probe_markets(
+    pool: DomainPool,
+    api_key: str,
+    markets: list[dict[str, Any]] | None = None,
+    serper_fn: Callable[..., dict[str, Any]] = call_serper,
+    autocomplete_fn: Callable[..., list[str]] = fetch_google_autocomplete,
+) -> list[dict[str, Any]]:
+    """Probe multiple countries with localized Autocomplete + 1 Serper SERP check each."""
+    market_list = markets or pool.get_meta("target_markets", None) or DEFAULT_MARKETS
+    competitor_domains: list[str] = pool.get_meta("competitor_domains", []) or []
+    noise_domains: list[str] = pool.get_meta("noise_domains", []) or []
+    rules = pool.list_negative_rules()
+
+    results: list[dict[str, Any]] = []
+    for m in market_list:
+        gl = normalize_gl(m["gl"])
+        hl = m["hl"]
+        name = m["country_name"]
+        seeds: list[str] = m.get("seeds", [])
+        if not seeds:
+            continue
+
+        run_id = f"mkt-{gl}-{uuid.uuid4().hex[:6]}"
+        pool.start_run(run_id, gl, hl)
+        pool.ensure_scenario(f"market_{gl}", f"Localized market probe for {name}")
+
+        ac_total = 0
+        discovered = 0
+        rejected = 0
+        for seed in seeds:
+            ac_list = autocomplete_fn(query=seed, gl=gl, hl=hl)
+            ac_total += len(ac_list)
+            for cand in [seed] + ac_list:
+                neg = match_negative_rule(cand, rules)
+                if neg is not None:
+                    pool.increment_rule_hit(neg[0])
+                    _, is_new = pool.upsert_keyword(
+                        keyword=cand,
+                        scenario_id=f"market_{gl}",
+                        source_type="market_probe_ac",
+                        run_id=run_id,
+                        parent_keyword=seed if cand != seed else "",
+                        gl=gl,
+                        hl=hl,
+                        initial_state="REJECTED",
+                        rule_code=neg[1],
+                    )
+                    if is_new:
+                        rejected += 1
+                else:
+                    _, is_new = pool.upsert_keyword(
+                        keyword=cand,
+                        scenario_id=f"market_{gl}",
+                        source_type="seed" if cand == seed else "autocomplete",
+                        run_id=run_id,
+                        parent_keyword=seed if cand != seed else "",
+                        gl=gl,
+                        hl=hl,
+                        initial_state="DISCOVERED",
+                    )
+                    if is_new:
+                        discovered += 1
+
+        primary_seed = seeds[0]
+        payload = serper_fn(query=primary_seed, api_key=api_key, gl=gl, hl=hl)
+        snap_id = pool.save_raw_snapshot(run_id, primary_seed, gl, hl, payload)
+        kw_id, _ = pool.upsert_keyword(
+            keyword=primary_seed,
+            scenario_id=f"market_{gl}",
+            source_type="seed",
+            run_id=run_id,
+            gl=gl,
+            hl=hl,
+            initial_state="DISCOVERED",
+        )
+        state, comp_hits, noise_hits = evaluate_serp_payload(
+            pool=pool,
+            snapshot_id=snap_id,
+            keyword_id=kw_id,
+            payload=payload,
+            competitor_domains=competitor_domains,
+            noise_domains=noise_domains,
+        )
+        pool.transition_keyword(
+            keyword_id=kw_id,
+            to_state=state,
+            run_id=run_id,
+            stage="market_probe_serp",
+            snapshot_id=snap_id,
+            evidence_ref=",".join(comp_hits or noise_hits),
+        )
+
+        ads_count = len(payload.get("ads", []))
+        comp_count = len(comp_hits)
+        pp = float(m.get("purchasing_power", 0.8))
+
+        # Transparent 0-100 market score: competitor validation + autocomplete demand + ads + purchasing power
+        score = round(
+            min(40.0, comp_count * 12.0)
+            + min(25.0, ac_total * 1.4)
+            + min(15.0, ads_count * 5.0)
+            + (pp * 20.0),
+            1,
+        )
+        if score >= 68 and comp_count >= 1:
+            tier = "Tier 1 · 优先主投"
+        elif score >= 48:
+            tier = "Tier 2 · 次优测试"
+        else:
+            tier = "Tier 3 · 观察储备"
+
+        rationale = (
+            f"SERP命中 {comp_count} 个同赛道竞品 ({', '.join(comp_hits) or '无'})；"
+            f"本土搜索下拉词深度 {ac_total} 条；实时广告位 {ads_count} 个。"
+        )
+        pool.upsert_country_profile(
+            gl=gl,
+            hl=hl,
+            country_name=name,
+            tier=tier,
+            market_score=score,
+            autocomplete_count=ac_total,
+            competitor_hits=comp_count,
+            ads_detected=ads_count,
+            localized_seeds=seeds,
+            rationale=rationale,
+        )
+        pool.finish_run(
+            run_id=run_id,
+            api_calls=1,
+            discovered_count=discovered,
+            high_fit_count=1 if state == "HIGH_FIT" else 0,
+            drift_count=1 if state == "DRIFT_RISK" else 0,
+            rejected_count=rejected,
+            gate_verdict="MARKET_PROBED",
+        )
+        results.append(
+            {
+                "gl": gl,
+                "hl": hl,
+                "country_name": name,
+                "tier": tier,
+                "market_score": score,
+                "competitor_hits": comp_count,
+                "autocomplete_count": ac_total,
+                "ads_detected": ads_count,
+            }
+        )
+
+    results.sort(key=lambda r: r["market_score"], reverse=True)
+    return results

@@ -130,6 +130,20 @@ CREATE TABLE IF NOT EXISTS lineage_records (
     FOREIGN KEY (keyword_id) REFERENCES keywords(keyword_id)
 );
 
+CREATE TABLE IF NOT EXISTS country_profiles (
+    gl TEXT PRIMARY KEY,
+    hl TEXT NOT NULL,
+    country_name TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    market_score REAL NOT NULL DEFAULT 0,
+    autocomplete_count INTEGER NOT NULL DEFAULT 0,
+    competitor_hits INTEGER NOT NULL DEFAULT 0,
+    ads_detected INTEGER NOT NULL DEFAULT 0,
+    localized_seeds TEXT NOT NULL DEFAULT '[]',
+    rationale TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_keywords_state ON keywords(state);
 CREATE INDEX IF NOT EXISTS idx_keywords_scenario ON keywords(scenario_id);
 CREATE INDEX IF NOT EXISTS idx_evidences_kw ON serp_evidences(keyword_id);
@@ -438,7 +452,60 @@ class DomainPool:
 
     def list_runs(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
-            "SELECT * FROM iteration_runs ORDER BY started_at DESC"
+            "SELECT * FROM iteration_runs ORDER BY rowid DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_country_profile(
+        self,
+        gl: str,
+        hl: str,
+        country_name: str,
+        tier: str,
+        market_score: float,
+        autocomplete_count: int,
+        competitor_hits: int,
+        ads_detected: int,
+        localized_seeds: list[str],
+        rationale: str,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO country_profiles(
+                gl, hl, country_name, tier, market_score, autocomplete_count,
+                competitor_hits, ads_detected, localized_seeds, rationale, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(gl) DO UPDATE SET
+                hl=excluded.hl,
+                country_name=excluded.country_name,
+                tier=excluded.tier,
+                market_score=excluded.market_score,
+                autocomplete_count=excluded.autocomplete_count,
+                competitor_hits=excluded.competitor_hits,
+                ads_detected=excluded.ads_detected,
+                localized_seeds=excluded.localized_seeds,
+                rationale=excluded.rationale,
+                updated_at=excluded.updated_at
+            """,
+            (
+                gl,
+                hl,
+                country_name,
+                tier,
+                market_score,
+                autocomplete_count,
+                competitor_hits,
+                ads_detected,
+                json.dumps(localized_seeds, ensure_ascii=False),
+                rationale,
+                utc_now_iso(),
+            ),
+        )
+        self.conn.commit()
+
+    def list_country_profiles(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM country_profiles ORDER BY market_score DESC, gl ASC"
         ).fetchall()
         return [dict(r) for r in rows]
 
