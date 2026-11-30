@@ -1,0 +1,85 @@
+{
+  "product_name": "FJD Trion Creative Portal — 3D Creation",
+  "gl": "us",
+  "hl": "en",
+  "scenarios": {
+    "general_ai_3d": [
+      "image to 3d model ai",
+      "text to 3d model generator",
+      "ai 3d model generator pbr",
+      "2d image to 3d glb"
+    ],
+    "game_indie_dev": [
+      "ai 3d game asset generator",
+      "ai 3d model smart topology",
+      "text to 3d low poly glb"
+    ],
+    "ecommerce_ar": [
+      "product photo to 3d model",
+      "image to usdz converter ai"
+    ],
+    "web_viewer_hf": [
+      "online glb usdz viewer wireframe",
+      "hugging face 3d model viewer"
+    ]
+  },
+  "include_terms": [
+    "3d",
+    "glb",
+    "usdz",
+    "usd",
+    "pbr",
+    "mesh",
+    "topology",
+    "texture",
+    "model",
+    "asset",
+    "viewer",
+    "hugging face",
+    "ar"
+  ],
+  "exclude_terms": [
+    "autocad",
+    "revit",
+    "solidworks",
+    "bim",
+    "cad",
+    "floor plan",
+    "interior rendering",
+    "room design",
+    "3d printer",
+    "3d print",
+    "filament",
+    "cura",
+    "stl file",
+    "crack",
+    "keygen",
+    "without login",
+    "wallpaper",
+    "tattoo"
+  ],
+  "competitor_domains": [
+    "meshy.ai",
+    "tripo3d.ai",
+    "hyper3d.ai",
+    "deemos.com",
+    "kaedim3d.com",
+    "lumalabs.ai",
+    "csm.ai",
+    "sloyd.ai",
+    "huggingface.co",
+    "hunyuan.tencent.com",
+    "sketchfab.com",
+    "spline.design",
+    "rodin3d.com",
+    "alpha3d.io",
+    "masterpiecex.com"
+  ],
+  "noise_domains": [
+    "rerenderai.com",
+    "rendair.ai",
+    "lovart.ai",
+    "pinterest.com",
+    "canva.com"
+  ]
+}

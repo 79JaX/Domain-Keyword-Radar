@@ -1,0 +1,609 @@
+"""CLI entry point for Domain Keyword Radar."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import uuid
+from collections import Counter
+from typing import Any
+
+from .doc_parser import (
+    build_heuristic_playbook,
+    decompose_doc_with_llm,
+    load_product_document,
+)
+from .evaluator import match_negative_rule, matches_include_terms, run_expansion
+from .pools import DomainPool
+from .providers import load_api_key_from_env_file, load_external_csv
+
+
+def _infer_rule_code(pattern: str) -> str:
+    p = pattern.lower()
+    if any(t in p for t in ("print", "filament", "cura", "stl")):
+        return "NEG_3D_PRINT"
+    if any(t in p for t in ("autocad", "revit", "solidworks", "bim", "cad", "floor plan")):
+        return "NEG_CAD_BIM"
+    if any(t in p for t in ("free", "crack", "keygen", "without login", "no sign up")):
+        return "NEG_FREE_OR_PIRACY"
+    if any(t in p for t in ("interior", "room design", "wallpaper", "tattoo")):
+        return "NEG_OFF_TOPIC_2D"
+    return "NEG_DOMAIN_RULE"
+
+
+def cmd_init(args: argparse.Namespace) -> None:
+    with open(args.config, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    pool = DomainPool(args.db)
+    try:
+        pool.set_meta("product_name", cfg.get("product_name", "Custom Product"))
+        pool.set_meta("gl", cfg.get("gl", "us"))
+        pool.set_meta("hl", cfg.get("hl", "en"))
+        pool.set_meta("include_terms", cfg.get("include_terms", []))
+        pool.set_meta("competitor_domains", cfg.get("competitor_domains", []))
+        pool.set_meta("noise_domains", cfg.get("noise_domains", []))
+
+        for term in cfg.get("exclude_terms", []):
+            pool.add_negative_rule(
+                pattern=term,
+                rule_code=_infer_rule_code(term),
+                reason="Loaded from domain playbook exclude_terms",
+            )
+
+        run_id = f"init-{uuid.uuid4().hex[:8]}"
+        gl = cfg.get("gl", "us")
+        hl = cfg.get("hl", "en")
+        pool.start_run(run_id, gl, hl)
+
+        seeded = 0
+        for scenario_id, seeds in cfg.get("scenarios", {}).items():
+            pool.ensure_scenario(scenario_id)
+            for seed in seeds:
+                _, is_new = pool.upsert_keyword(
+                    keyword=seed,
+                    scenario_id=scenario_id,
+                    source_type="seed",
+                    run_id=run_id,
+                    gl=gl,
+                    hl=hl,
+                    initial_state="DISCOVERED",
+                )
+                if is_new:
+                    seeded += 1
+
+        pool.finish_run(
+            run_id=run_id,
+            api_calls=0,
+            discovered_count=seeded,
+            high_fit_count=0,
+            drift_count=0,
+            rejected_count=0,
+            gate_verdict="INITIALIZED",
+        )
+        print(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "db": args.db,
+                    "product_name": cfg.get("product_name"),
+                    "seeded_keywords": seeded,
+                    "negative_rules": len(pool.list_negative_rules()),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    finally:
+        pool.close()
+
+
+def cmd_expand(args: argparse.Namespace) -> None:
+    api_key = args.api_key.strip() or os.environ.get("SERPER_API_KEY", "").strip()
+    if not api_key and args.env_file.strip():
+        api_key = load_api_key_from_env_file(args.env_file.strip())
+    if not api_key:
+        raise SystemExit(
+            "Missing Serper API key. Pass --api-key, --env-file, or set SERPER_API_KEY."
+        )
+
+    pool = DomainPool(args.db)
+    try:
+        gl = args.gl or pool.get_meta("gl", "us")
+        hl = args.hl or pool.get_meta("hl", "en")
+        result = run_expansion(
+            pool=pool,
+            api_key=api_key,
+            gl=gl,
+            hl=hl,
+            rounds=args.rounds,
+            max_calls=args.max_calls,
+            use_autocomplete=args.use_autocomplete,
+            delay_sec=args.delay,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
+def cmd_ingest_csv(args: argparse.Namespace) -> None:
+    rows = load_external_csv(args.csv)
+    pool = DomainPool(args.db)
+    try:
+        pool.ensure_scenario(args.scenario)
+        rules = pool.list_negative_rules()
+        include_terms: list[str] = pool.get_meta("include_terms", []) or []
+        gl = pool.get_meta("gl", "us")
+        hl = pool.get_meta("hl", "en")
+        run_id = f"ingest-{uuid.uuid4().hex[:8]}"
+        pool.start_run(run_id, gl, hl)
+
+        discovered = 0
+        rejected = 0
+        updated = 0
+        for row in rows:
+            kw = row["keyword"]
+            neg = match_negative_rule(kw, rules)
+            if neg is not None:
+                pattern, code = neg
+                pool.increment_rule_hit(pattern)
+                _, is_new = pool.upsert_keyword(
+                    keyword=kw,
+                    scenario_id=args.scenario,
+                    source_type=f"csv_{args.source}",
+                    run_id=run_id,
+                    gl=gl,
+                    hl=hl,
+                    initial_state="REJECTED",
+                    rule_code=code,
+                    note=f"Rejected on ingest by '{pattern}'",
+                )
+                if is_new:
+                    rejected += 1
+            elif not matches_include_terms(kw, include_terms):
+                _, is_new = pool.upsert_keyword(
+                    keyword=kw,
+                    scenario_id=args.scenario,
+                    source_type=f"csv_{args.source}",
+                    run_id=run_id,
+                    gl=gl,
+                    hl=hl,
+                    initial_state="REJECTED",
+                    rule_code="OUT_OF_DOMAIN",
+                    note="Rejected on ingest (missing include_terms)",
+                )
+                if is_new:
+                    rejected += 1
+            else:
+                _, is_new = pool.upsert_keyword(
+                    keyword=kw,
+                    scenario_id=args.scenario,
+                    source_type=f"csv_{args.source}",
+                    run_id=run_id,
+                    gl=gl,
+                    hl=hl,
+                    initial_state="DISCOVERED",
+                )
+                if is_new:
+                    discovered += 1
+            if pool.update_metrics_if_present(
+                kw, row["search_volume"], row["cpc_micros"]
+            ):
+                updated += 1
+
+        pool.finish_run(
+            run_id=run_id,
+            api_calls=0,
+            discovered_count=discovered,
+            high_fit_count=0,
+            drift_count=0,
+            rejected_count=rejected,
+            gate_verdict="CSV_INGESTED",
+        )
+        print(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "source": args.source,
+                    "rows_read": len(rows),
+                    "new_discovered": discovered,
+                    "new_rejected": rejected,
+                    "metrics_updated": updated,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    finally:
+        pool.close()
+
+
+def cmd_add_rule(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        pool.add_negative_rule(args.pattern, args.code, args.reason)
+        rules = [{"pattern": args.pattern.strip().lower(), "rule_code": args.code}]
+        run_id = f"rule-{uuid.uuid4().hex[:8]}"
+        retro_rejected = 0
+        for kw in pool.list_keywords():
+            if kw["state"] in {"DISCOVERED", "MEDIUM_FIT"}:
+                if match_negative_rule(kw["keyword_display"], rules) is not None:
+                    pool.increment_rule_hit(args.pattern)
+                    pool.transition_keyword(
+                        keyword_id=int(kw["keyword_id"]),
+                        to_state="REJECTED",
+                        run_id=run_id,
+                        stage="retroactive_rule",
+                        rule_code=args.code,
+                        note=f"Retroactively rejected by '{args.pattern}'",
+                    )
+                    retro_rejected += 1
+        print(
+            json.dumps(
+                {
+                    "pattern": args.pattern,
+                    "rule_code": args.code,
+                    "retroactively_rejected": retro_rejected,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    finally:
+        pool.close()
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    os.makedirs(args.out_dir, exist_ok=True)
+    pool = DomainPool(args.db)
+    try:
+        product_name = pool.get_meta("product_name", "Product Domain Model")
+        keywords = pool.list_keywords()
+        runs = pool.list_runs()
+        competitors = pool.get_competitor_summary()
+        rules = pool.list_negative_rules()
+
+        kw_csv = os.path.join(args.out_dir, "keywords_domain_model.csv")
+        with open(kw_csv, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "keyword_id",
+                    "keyword",
+                    "scenario",
+                    "state",
+                    "source_type",
+                    "parent_keyword",
+                    "gl",
+                    "hl",
+                    "search_volume",
+                    "cpc_usd",
+                    "rule_code",
+                ],
+            )
+            writer.writeheader()
+            for r in keywords:
+                vol = "UNKNOWN" if r["search_volume"] is None else r["search_volume"]
+                cpc = (
+                    "UNKNOWN"
+                    if r["cpc_micros"] is None
+                    else f"{r['cpc_micros'] / 1_000_000:.2f}"
+                )
+                writer.writerow(
+                    {
+                        "keyword_id": r["keyword_id"],
+                        "keyword": r["keyword_display"],
+                        "scenario": r["scenario_id"],
+                        "state": r["state"],
+                        "source_type": r["source_type"],
+                        "parent_keyword": r["parent_keyword"],
+                        "gl": r["gl"],
+                        "hl": r["hl"],
+                        "search_volume": vol,
+                        "cpc_usd": cpc,
+                        "rule_code": r["rule_code"],
+                    }
+                )
+
+        rules_csv = os.path.join(args.out_dir, "negative_rules.csv")
+        with open(rules_csv, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(
+                f, fieldnames=["pattern", "rule_code", "reason", "hit_count"]
+            )
+            writer.writeheader()
+            writer.writerows(rules)
+
+        state_counts = Counter(r["state"] for r in keywords)
+        high_fit = [r for r in keywords if r["state"] == "HIGH_FIT"]
+        md_path = os.path.join(args.out_dir, "domain_model_report.md")
+        lines = [
+            f"# {product_name} — Domain Model Report",
+            "",
+            f"- **Total Keywords**: `{len(keywords)}`",
+            f"- **State Distribution**: "
+            + ", ".join(f"`{k}={v}`" for k, v in state_counts.most_common()),
+            "",
+            "## 1. Iteration Ledger",
+            "| Run ID | Market | Calls | Discovered | High Fit | Drift | Rejected | Gate Verdict |",
+            "|---|---|---:|---:|---:|---:|---:|---|",
+        ]
+        for run in runs:
+            lines.append(
+                f"| `{run['run_id']}` | `{run['gl']}/{run['hl']}` | {run['api_calls']} | "
+                f"{run['discovered_count']} | {run['high_fit_count']} | {run['drift_count']} | "
+                f"{run['rejected_count']} | `{run['gate_verdict']}` |"
+            )
+
+        lines.extend(["", "## 2. Verified HIGH_FIT Keywords"])
+        if high_fit:
+            lines.append("| Scenario | Keyword | Source | Volume |")
+            lines.append("|---|---|---|---|")
+            for r in high_fit:
+                vol = "UNKNOWN" if r["search_volume"] is None else str(r["search_volume"])
+                lines.append(
+                    f"| `{r['scenario_id']}` | {r['keyword_display']} | `{r['source_type']}` | {vol} |"
+                )
+        else:
+            lines.append("- None yet.")
+
+        lines.extend(["", "## 3. Competitor SERP Footprint"])
+        if competitors:
+            for c in competitors[:20]:
+                lines.append(
+                    f"- `{c['domain']}`: {c['kw_count']} keywords ({c['hit_count']} SERP hits)"
+                )
+        else:
+            lines.append("- No competitor hits recorded yet.")
+
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+        print(
+            json.dumps(
+                {
+                    "report": md_path,
+                    "keywords_csv": kw_csv,
+                    "negative_rules_csv": rules_csv,
+                    "total_keywords": len(keywords),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    finally:
+        pool.close()
+
+
+def cmd_ledger(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        print(json.dumps(pool.list_runs(), ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
+def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    pool = DomainPool(db_path)
+    try:
+        pool.set_meta("product_name", cfg.get("product_name", "Custom Product"))
+        pool.set_meta("gl", cfg.get("gl", "us"))
+        pool.set_meta("hl", cfg.get("hl", "en"))
+        pool.set_meta("include_terms", cfg.get("include_terms", []))
+        pool.set_meta("competitor_domains", cfg.get("competitor_domains", []))
+        pool.set_meta("noise_domains", cfg.get("noise_domains", []))
+
+        for term in cfg.get("exclude_terms", []):
+            pool.add_negative_rule(
+                pattern=term,
+                rule_code=_infer_rule_code(term),
+                reason="Loaded from domain playbook exclude_terms",
+            )
+
+        run_id = f"init-{uuid.uuid4().hex[:8]}"
+        gl = cfg.get("gl", "us")
+        hl = cfg.get("hl", "en")
+        pool.start_run(run_id, gl, hl)
+
+        seeded = 0
+        for scenario_id, seeds in cfg.get("scenarios", {}).items():
+            pool.ensure_scenario(scenario_id)
+            for seed in seeds:
+                _, is_new = pool.upsert_keyword(
+                    keyword=seed,
+                    scenario_id=scenario_id,
+                    source_type="seed",
+                    run_id=run_id,
+                    gl=gl,
+                    hl=hl,
+                    initial_state="DISCOVERED",
+                )
+                if is_new:
+                    seeded += 1
+
+        pool.finish_run(
+            run_id=run_id,
+            api_calls=0,
+            discovered_count=seeded,
+            high_fit_count=0,
+            drift_count=0,
+            rejected_count=0,
+            gate_verdict="INITIALIZED",
+        )
+        return {
+            "status": "ok",
+            "db": db_path,
+            "product_name": cfg.get("product_name"),
+            "seeded_keywords": seeded,
+            "negative_rules": len(pool.list_negative_rules()),
+        }
+    finally:
+        pool.close()
+
+
+def _build_playbook_from_doc(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+    title, doc_text = load_product_document(args.doc)
+    llm_key = (args.llm_key or os.environ.get("LLM_API_KEY", "") or os.environ.get("DEEPSEEK_API_KEY", "")).strip()
+    if llm_key:
+        playbook = decompose_doc_with_llm(
+            title=title,
+            doc_text=doc_text,
+            api_key=llm_key,
+            base_url=args.llm_base_url,
+            model=args.llm_model,
+            gl=args.gl,
+            hl=args.hl,
+        )
+        mode = "llm"
+    else:
+        playbook = build_heuristic_playbook(title=title, doc_text=doc_text, gl=args.gl, hl=args.hl)
+        mode = "heuristic"
+
+    if args.out_config:
+        parent = os.path.dirname(args.out_config)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(args.out_config, "w", encoding="utf-8") as f:
+            json.dump(playbook, f, ensure_ascii=False, indent=2)
+    return playbook, mode
+
+
+def cmd_from_doc(args: argparse.Namespace) -> None:
+    playbook, mode = _build_playbook_from_doc(args)
+    print(
+        json.dumps(
+            {
+                "mode": mode,
+                "product_name": playbook.get("product_name"),
+                "out_config": args.out_config or "(stdout only)",
+                "scenarios": {k: len(v) for k, v in playbook.get("scenarios", {}).items()},
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+def cmd_run_doc(args: argparse.Namespace) -> None:
+    playbook, mode = _build_playbook_from_doc(args)
+    init_summary = _init_pool_from_playbook(args.db, playbook)
+
+    api_key = args.api_key.strip() or os.environ.get("SERPER_API_KEY", "").strip()
+    if not api_key and args.env_file.strip():
+        api_key = load_api_key_from_env_file(args.env_file.strip())
+    if not api_key:
+        raise SystemExit(
+            "Missing Serper API key. Pass --api-key, --env-file, or set SERPER_API_KEY."
+        )
+
+    pool = DomainPool(args.db)
+    try:
+        expand_summary = run_expansion(
+            pool=pool,
+            api_key=api_key,
+            gl=args.gl,
+            hl=args.hl,
+            rounds=args.rounds,
+            max_calls=args.max_calls,
+            use_autocomplete=args.use_autocomplete,
+            delay_sec=args.delay,
+        )
+    finally:
+        pool.close()
+
+    cmd_report(argparse.Namespace(db=args.db, out_dir=args.out_dir))
+    print(
+        json.dumps(
+            {
+                "doc_mode": mode,
+                "init": init_summary,
+                "expand": expand_summary,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="domain-radar",
+        description="Domain Keyword Radar — Product-to-SERP Domain Modeling Engine",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="Initialize domain pool from JSON playbook")
+    p_init.add_argument("--db", required=True)
+    p_init.add_argument("--config", required=True)
+    p_init.set_defaults(func=cmd_init)
+
+    p_exp = sub.add_parser("expand", help="Run bounded SERP + Autocomplete expansion")
+    p_exp.add_argument("--db", required=True)
+    p_exp.add_argument("--env-file", default="serperkey.env")
+    p_exp.add_argument("--api-key", default="")
+    p_exp.add_argument("--gl", default="")
+    p_exp.add_argument("--hl", default="")
+    p_exp.add_argument("--rounds", type=int, default=2)
+    p_exp.add_argument("--max-calls", type=int, default=25)
+    p_exp.add_argument("--use-autocomplete", action="store_true")
+    p_exp.add_argument("--delay", type=float, default=0.2)
+    p_exp.set_defaults(func=cmd_expand)
+
+    p_ing = sub.add_parser("ingest-csv", help="Ingest Google Ads / SpyFu / Semrush CSV")
+    p_ing.add_argument("--db", required=True)
+    p_ing.add_argument("--csv", required=True)
+    p_ing.add_argument("--scenario", default="external_import")
+    p_ing.add_argument("--source", default="google_ads")
+    p_ing.set_defaults(func=cmd_ingest_csv)
+
+    p_rule = sub.add_parser("add-rule", help="Add negative rule & retroactively reject matches")
+    p_rule.add_argument("--db", required=True)
+    p_rule.add_argument("--pattern", required=True)
+    p_rule.add_argument("--code", default="NEG_CUSTOM")
+    p_rule.add_argument("--reason", default="")
+    p_rule.set_defaults(func=cmd_add_rule)
+
+    p_rep = sub.add_parser("report", help="Export Domain Model report & CSVs")
+    p_rep.add_argument("--db", required=True)
+    p_rep.add_argument("--out-dir", required=True)
+    p_rep.set_defaults(func=cmd_report)
+
+    p_led = sub.add_parser("ledger", help="Print iteration run ledger")
+    p_led.add_argument("--db", required=True)
+    p_led.set_defaults(func=cmd_ledger)
+
+    for name, help_text, fn in (
+        ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),
+        ("run-doc", "End-to-end: Feishu/local doc -> Domain Model -> Real Google keywords -> Report", cmd_run_doc),
+    ):
+        p_doc = sub.add_parser(name, help=help_text)
+        p_doc.add_argument("--doc", required=True, help="Feishu docx URL/token or local .md/.txt/.docx path")
+        p_doc.add_argument("--gl", default="us")
+        p_doc.add_argument("--hl", default="en")
+        p_doc.add_argument("--out-config", default="", help="Optional path to save generated Playbook JSON")
+        p_doc.add_argument("--llm-key", default="", help="Optional DeepSeek/OpenAI API key")
+        p_doc.add_argument("--llm-base-url", default="https://api.deepseek.com/v1")
+        p_doc.add_argument("--llm-model", default="deepseek-chat")
+        if name == "run-doc":
+            p_doc.add_argument("--db", required=True)
+            p_doc.add_argument("--out-dir", required=True)
+            p_doc.add_argument("--env-file", default="serperkey.env")
+            p_doc.add_argument("--api-key", default="")
+            p_doc.add_argument("--rounds", type=int, default=2)
+            p_doc.add_argument("--max-calls", type=int, default=25)
+            p_doc.add_argument("--use-autocomplete", action="store_true")
+            p_doc.add_argument("--delay", type=float, default=0.2)
+        p_doc.set_defaults(func=fn)
+
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

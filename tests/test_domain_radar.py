@@ -1,0 +1,152 @@
+"""Unit and fail-closed boundary tests for Domain Keyword Radar."""
+
+from __future__ import annotations
+
+import csv
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
+
+from domain_keyword_radar.doc_parser import (  # noqa: E402
+    build_heuristic_playbook,
+    html_to_text,
+    is_feishu_doc_ref,
+)
+from domain_keyword_radar.evaluator import (  # noqa: E402
+    compute_gate_verdict,
+    evaluate_serp_payload,
+    run_expansion,
+)
+from domain_keyword_radar.pools import DomainPool  # noqa: E402
+from domain_keyword_radar.providers import load_external_csv, normalize_gl  # noqa: E402
+
+
+class DomainRadarTests(unittest.TestCase):
+    def test_gl_normalization_uk_to_gb(self) -> None:
+        self.assertEqual(normalize_gl("UK"), "gb")
+        self.assertEqual(normalize_gl("us"), "us")
+
+    def test_unknown_volume_never_coerced_to_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "ads.csv")
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["Keyword", "Avg. monthly searches", "CPC"])
+                writer.writerow(["image to 3d model ai", "--", "N/A"])
+                writer.writerow(["text to 3d model generator", "1,200", "$1.45"])
+
+            rows = load_external_csv(csv_path)
+            self.assertEqual(len(rows), 2)
+            self.assertIsNone(rows[0]["search_volume"])
+            self.assertIsNone(rows[0]["cpc_micros"])
+            self.assertEqual(rows[1]["search_volume"], 1200)
+            self.assertEqual(rows[1]["cpc_micros"], 1_450_000)
+
+    def test_fail_closed_negative_rules_and_drift_pruning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "test.db")
+            pool = DomainPool(db_path)
+            try:
+                pool.set_meta("include_terms", ["3d", "glb"])
+                pool.set_meta("competitor_domains", ["meshy.ai", "tripo3d.ai"])
+                pool.set_meta("noise_domains", ["lovart.ai"])
+                pool.add_negative_rule("3d print", "NEG_3D_PRINT", "Hobbyist printing")
+                pool.ensure_scenario("general_ai_3d")
+
+                pool.upsert_keyword(
+                    "image to 3d model ai",
+                    "general_ai_3d",
+                    "seed",
+                    "run-0",
+                )
+                pool.upsert_keyword(
+                    "interior render 3d",
+                    "general_ai_3d",
+                    "seed",
+                    "run-0",
+                )
+
+                def fake_serper(query: str, **_kwargs):
+                    if "image to 3d" in query:
+                        return {
+                            "organic": [{"position": 1, "link": "https://www.meshy.ai/", "title": "Meshy"}],
+                            "relatedSearches": [
+                                {"query": "image to 3d print"},
+                                {"query": "ai 3d glb generator"},
+                            ],
+                        }
+                    return {
+                        "organic": [{"position": 1, "link": "https://lovart.ai/tool", "title": "Lovart"}],
+                        "relatedSearches": [{"query": "should not expand 3d"}],
+                    }
+
+                summary = run_expansion(
+                    pool=pool,
+                    api_key="dummy",
+                    rounds=1,
+                    max_calls=5,
+                    use_autocomplete=True,
+                    delay_sec=0.0,
+                    serper_fn=fake_serper,
+                    autocomplete_fn=lambda query, **_: ["image to 3d model for 3d printing"],
+                )
+
+                self.assertEqual(summary["high_fit_count"], 1)
+                self.assertEqual(summary["drift_count"], 1)
+                self.assertEqual(summary["rejected_count"], 2)
+
+                kws = {r["keyword_norm"]: r for r in pool.list_keywords()}
+                self.assertEqual(kws["image to 3d model ai"]["state"], "HIGH_FIT")
+                self.assertEqual(kws["interior render 3d"]["state"], "DRIFT_RISK")
+                self.assertEqual(kws["image to 3d print"]["state"], "REJECTED")
+                self.assertEqual(kws["image to 3d print"]["rule_code"], "NEG_3D_PRINT")
+                self.assertEqual(kws["ai 3d glb generator"]["state"], "DISCOVERED")
+                # Child of DRIFT_RISK parent must never be added
+                self.assertNotIn("should not expand 3d", kws)
+            finally:
+                pool.close()
+
+    def test_gate_verdict_thresholds(self) -> None:
+        self.assertEqual(compute_gate_verdict(2, 2, 0), "NEEDS_MORE_DATA")
+        self.assertEqual(compute_gate_verdict(10, 5, 2), "HOLD_HIGH_DRIFT")
+        self.assertEqual(compute_gate_verdict(10, 1, 0), "HOLD_LOW_FIT")
+        self.assertEqual(compute_gate_verdict(10, 4, 1), "PROMOTE_AND_SCALE")
+
+    def test_serp_evaluation_records_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "ev.db")
+            pool = DomainPool(db_path)
+            try:
+                pool.ensure_scenario("s1")
+                pool.start_run("r1", "us", "en")
+                kw_id, _ = pool.upsert_keyword("text to 3d glb", "s1", "seed", "r1")
+                snap_id = pool.save_raw_snapshot("r1", "text to 3d glb", "us", "en", {})
+                state, comps, _ = evaluate_serp_payload(
+                    pool,
+                    snap_id,
+                    kw_id,
+                    {"organic": [{"position": 1, "link": "https://app.tripo3d.ai/home"}]},
+                    competitor_domains=["tripo3d.ai"],
+                    noise_domains=[],
+                )
+                self.assertEqual(state, "HIGH_FIT")
+                self.assertEqual(comps, ["tripo3d.ai"])
+                self.assertEqual(pool.get_competitor_summary()[0]["domain"], "app.tripo3d.ai")
+            finally:
+                pool.close()
+
+    def test_feishu_doc_detection_and_heuristic_playbook(self) -> None:
+        self.assertTrue(is_feishu_doc_ref("https://fjdynamics.feishu.cn/docx/UroPdm2vZoGY9DxvWvqcbhCnn9g"))
+        self.assertFalse(is_feishu_doc_ref("domain_models/creative_portal_3d.json"))
+        plain = html_to_text("<title>Creative Portal</title><h2>Image to 3D</h2><p>Export GLB and USDZ with PBR.</p>")
+        self.assertIn("Image to 3D", plain)
+        pb = build_heuristic_playbook("Creative Portal 3D", plain, gl="us", hl="en")
+        self.assertIn("core_ai_3d", pb["scenarios"])
+        self.assertIn("meshy.ai", pb["competitor_domains"])
+
+
+if __name__ == "__main__":
+    unittest.main()

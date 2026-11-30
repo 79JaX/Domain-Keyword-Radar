@@ -1,0 +1,229 @@
+"""Product document & Feishu docx ingestion for Domain Keyword Radar.
+
+Supports:
+  - Feishu/Lark docx URLs or tokens (via `lark-cli docs +fetch`)
+  - Local .md, .txt, and .docx files (stdlib zipfile + XML parsing)
+  - Optional OpenAI/DeepSeek-compatible LLM decomposition into a Domain Playbook
+  - Deterministic heuristic fallback when no LLM key is provided
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from typing import Any
+
+
+FEISHU_URL_RE = re.compile(r"(feishu\.cn|larksuite\.com)/(docx|docs|wiki)/", re.I)
+
+
+def is_feishu_doc_ref(source: str) -> bool:
+    """Return True if source looks like a Feishu/Lark document URL or bare token."""
+    s = source.strip()
+    if FEISHU_URL_RE.search(s):
+        return True
+    return not os.path.exists(s) and bool(re.fullmatch(r"[A-Za-z0-9]{20,40}", s))
+
+
+def html_to_text(raw_html: str) -> str:
+    """Convert Feishu HTML content into clean structured text."""
+    text = re.sub(r"<(h[1-6]|p|li|tr|blockquote)[^>]*>", "\n", raw_html, flags=re.I)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def fetch_feishu_doc(doc_ref: str) -> tuple[str, str]:
+    """Fetch Feishu document title and text via installed `lark-cli`."""
+    lark_bin = shutil.which("lark-cli") or shutil.which("lark-cli.cmd")
+    if not lark_bin:
+        raise RuntimeError(
+            "lark-cli not found in PATH. Install @larksuite/cli and sign in first."
+        )
+    proc = subprocess.run(
+        [lark_bin, "docs", "+fetch", "--doc", doc_ref.strip()],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"lark-cli failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    payload = json.loads(proc.stdout)
+    if not payload.get("ok"):
+        raise RuntimeError(f"lark-cli returned error: {payload}")
+    raw_html = payload.get("data", {}).get("document", {}).get("content", "")
+    title_match = re.search(r"<title>(.*?)</title>", raw_html, flags=re.I | re.S)
+    title = html.unescape(title_match.group(1)).strip() if title_match else "Feishu Product Doc"
+    return title, html_to_text(raw_html)
+
+
+def read_docx_text(path: str) -> str:
+    """Extract paragraph text from a .docx file using stdlib zipfile + XML."""
+    with zipfile.ZipFile(path) as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    paragraphs: list[str] = []
+    for p in root.iter():
+        if p.tag.endswith("}p"):
+            runs = [t.text for t in p.iter() if t.tag.endswith("}t") and t.text]
+            line = "".join(runs).strip()
+            if line:
+                paragraphs.append(line)
+    return "\n".join(paragraphs)
+
+
+def load_product_document(source: str) -> tuple[str, str]:
+    """Load product document title and plain text from Feishu URL/token or local file."""
+    if is_feishu_doc_ref(source):
+        return fetch_feishu_doc(source)
+
+    if not os.path.exists(source):
+        raise FileNotFoundError(f"Product document not found: {source}")
+
+    ext = os.path.splitext(source)[1].lower()
+    title = os.path.splitext(os.path.basename(source))[0]
+    if ext == ".docx":
+        return title, read_docx_text(source)
+    if ext in {".md", ".markdown", ".txt"}:
+        with open(source, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                title = stripped[2:].strip()
+                break
+        return title, text
+    raise ValueError(f"Unsupported local file format '{ext}'. Use .md, .txt, .docx, or a Feishu URL.")
+
+
+def decompose_doc_with_llm(
+    title: str,
+    doc_text: str,
+    api_key: str,
+    base_url: str = "https://api.deepseek.com/v1",
+    model: str = "deepseek-chat",
+    gl: str = "us",
+    hl: str = "en",
+) -> dict[str, Any]:
+    """Use an OpenAI-compatible LLM to extract a Product Domain Playbook from doc text."""
+    system_prompt = (
+        "You are a Product Domain Modeling & Search Intent Architect. "
+        "Given a product document, extract a strict JSON playbook for real Google search discovery. "
+        "NEVER use internal brand names in seed keywords. Translate features into non-brand, "
+        "high-intent buyer search queries in the target language. Return ONLY valid JSON with keys: "
+        "product_name, gl, hl, scenarios (dict of scenario_id -> list of 2-4 seed queries), "
+        "include_terms (list), exclude_terms (list of noise boundaries), "
+        "competitor_domains (list), noise_domains (list)."
+    )
+    user_prompt = (
+        f"Target market: gl={gl}, hl={hl}\n"
+        f"Document title: {title}\n\n"
+        f"Document content (truncated to 12000 chars):\n{doc_text[:12000]}"
+    )
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 2048,
+        }
+    ).encode("utf-8")
+    endpoint = base_url.rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key.strip()}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    content = data["choices"][0]["message"]["content"].strip()
+    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S)
+    return json.loads(content)
+
+
+def build_heuristic_playbook(
+    title: str, doc_text: str, gl: str = "us", hl: str = "en"
+) -> dict[str, Any]:
+    """Deterministic zero-LLM fallback that builds an initial Domain Playbook from doc signals."""
+    lower = doc_text.lower()
+    scenarios: dict[str, list[str]] = {}
+    include_terms: list[str] = []
+    exclude_terms = [
+        "crack",
+        "keygen",
+        "without login",
+        "free download",
+        "wallpaper",
+        "tattoo",
+    ]
+    competitor_domains: list[str] = []
+
+    if any(k in lower for k in ("image to 3d", "text to 3d", "glb", "usdz", "pbr")):
+        scenarios["core_ai_3d"] = [
+            "image to 3d model ai",
+            "text to 3d model generator",
+            "ai 3d model generator pbr",
+        ]
+        if "usdz" in lower or "ar" in lower:
+            scenarios["ecommerce_ar"] = [
+                "product photo to 3d model",
+                "image to usdz converter ai",
+            ]
+        if "topology" in lower or "game" in lower:
+            scenarios["game_assets"] = [
+                "ai 3d game asset generator",
+                "ai 3d model smart topology",
+            ]
+        if "hugging face" in lower or "viewer" in lower:
+            scenarios["web_viewer"] = [
+                "online glb usdz viewer wireframe",
+                "hugging face 3d model viewer",
+            ]
+        include_terms = ["3d", "glb", "usdz", "pbr", "mesh", "topology", "model", "viewer"]
+        exclude_terms.extend(["3d print", "stl file", "autocad", "revit", "solidworks"])
+        competitor_domains = ["meshy.ai", "tripo3d.ai", "hyper3d.ai", "sloyd.ai", "kaedim3d.com"]
+    elif any(k in lower for k in ("point cloud", "lidar", "slam", "laser scanner", "点云")):
+        scenarios["reality_capture"] = [
+            "handheld lidar scanner",
+            "point cloud to 3d model software",
+            "scan to bim software",
+        ]
+        include_terms = ["lidar", "slam", "point cloud", "scanner", "3d", "bim", "cad"]
+        exclude_terms.extend(["barcode scanner", "document scanner", "pdf scanner"])
+        competitor_domains = ["leica-geosystems.com", "faro.com", "navvis.com", "matterport.com"]
+    else:
+        # Generic fallback: extract top multi-word ASCII phrases or title terms
+        clean_title = re.sub(r"[^A-Za-z0-9\s-]", " ", title).strip()
+        seed = " ".join(clean_title.split()[:5]) or "3d software"
+        scenarios["general"] = [seed]
+        include_terms = [w.lower() for w in seed.split() if len(w) > 2]
+
+    return {
+        "product_name": title,
+        "gl": gl,
+        "hl": hl,
+        "scenarios": scenarios,
+        "include_terms": include_terms,
+        "exclude_terms": exclude_terms,
+        "competitor_domains": competitor_domains,
+        "noise_domains": ["pinterest.com", "canva.com"],
+    }

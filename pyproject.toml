@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "domain-keyword-radar"
+version = "0.1.0"
+description = "Product-to-SERP Domain Modeling & Self-Iterating Real-Search Keyword Engine (Zero Hallucinated Keywords)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+domain-radar = "domain_keyword_radar.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

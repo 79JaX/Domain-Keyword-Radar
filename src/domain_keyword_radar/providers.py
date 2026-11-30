@@ -1,0 +1,153 @@
+"""External search, autocomplete, and CSV fuel adapters for Domain Keyword Radar."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+
+SERPER_SEARCH_URL = "https://google.serper.dev/search"
+GOOGLE_SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
+
+
+def load_api_key_from_env_file(path: str) -> str:
+    """Load SERPER_API_KEY from a .env file (supports KEY=VALUE or raw key)."""
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Env file not found: {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, val = line.split("=", 1)
+                if key.strip() in {"SERPER_API_KEY", "API_KEY", "SERPER_KEY"}:
+                    return val.strip().strip('"').strip("'")
+            else:
+                return line.strip('"').strip("'")
+    return ""
+
+
+def normalize_gl(gl: str) -> str:
+    """Normalize country code for Google/Serper (e.g. uk -> gb)."""
+    code = gl.strip().lower()
+    return "gb" if code == "uk" else code
+
+
+def call_serper(
+    query: str,
+    api_key: str,
+    gl: str = "us",
+    hl: str = "en",
+    num: int = 10,
+    timeout: int = 20,
+) -> dict[str, Any]:
+    """Call Serper /search endpoint and return parsed JSON."""
+    payload = json.dumps(
+        {"q": query, "gl": normalize_gl(gl), "hl": hl, "num": num}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        SERPER_SEARCH_URL,
+        data=payload,
+        headers={
+            "X-API-KEY": api_key.strip(),
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Serper HTTP {exc.code} for '{query}': {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Network error for '{query}': {exc.reason}") from exc
+
+
+def fetch_google_autocomplete(
+    query: str,
+    gl: str = "us",
+    hl: str = "en",
+    timeout: int = 8,
+) -> list[str]:
+    """Fetch real Google search-box autocomplete suggestions (0 Serper quota)."""
+    params = urllib.parse.urlencode(
+        {"client": "firefox", "hl": hl, "gl": normalize_gl(gl), "q": query}
+    )
+    req = urllib.request.Request(
+        f"{GOOGLE_SUGGEST_URL}?{params}",
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
+                return [str(item).strip() for item in data[1] if str(item).strip()]
+    except (urllib.error.URLError, json.JSONDecodeError, TimeoutError):
+        return []
+    return []
+
+
+def _parse_optional_int(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().replace(",", "")
+    if not cleaned or cleaned in {"-", "--", "N/A", "UNKNOWN"}:
+        return None
+    try:
+        return int(float(cleaned))
+    except ValueError:
+        return None
+
+
+def _parse_optional_cpc_micros(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().lstrip("$€£¥").replace(",", "")
+    if not cleaned or cleaned in {"-", "--", "N/A", "UNKNOWN"}:
+        return None
+    try:
+        return int(round(float(cleaned) * 1_000_000))
+    except ValueError:
+        return None
+
+
+def load_external_csv(path: str) -> list[dict[str, Any]]:
+    """Parse Google Ads / SpyFu / Semrush CSV exports without coercing UNKNOWN to 0."""
+    rows: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for raw in reader:
+            lowered = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
+            kw = (
+                lowered.get("keyword")
+                or lowered.get("search term")
+                or lowered.get("query")
+                or ""
+            )
+            if not kw:
+                continue
+            vol_raw = (
+                lowered.get("search volume")
+                or lowered.get("avg. monthly searches")
+                or lowered.get("volume")
+            )
+            cpc_raw = (
+                lowered.get("cpc")
+                or lowered.get("avg. cpc")
+                or lowered.get("top of page bid (high range)")
+            )
+            rows.append(
+                {
+                    "keyword": kw,
+                    "search_volume": _parse_optional_int(vol_raw),
+                    "cpc_micros": _parse_optional_cpc_micros(cpc_raw),
+                }
+            )
+    return rows

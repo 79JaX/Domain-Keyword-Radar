@@ -1,0 +1,23 @@
+# Secrets & credentials (NEVER commit)
+*.env
+serperkey.env
+.env.*
+
+# Runtime databases & outputs
+*.db
+*.db-shm
+*.db-wal
+outputs/
+data/
+runs/
+keywords_expanded.csv
+serp_pages_and_ads.csv
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+dist/
+build/

@@ -1,0 +1,301 @@
+"""Domain evaluation, fail-closed negative filtering, and iteration ROI gate."""
+
+from __future__ import annotations
+
+import time
+import urllib.parse
+import uuid
+from typing import Any, Callable
+
+from .pools import DomainPool
+from .providers import call_serper, fetch_google_autocomplete, normalize_gl
+
+
+def extract_domain(url: str) -> str:
+    """Extract normalized lowercase hostname without www. prefix."""
+    if not url:
+        return ""
+    host = urllib.parse.urlparse(url).netloc.lower().strip()
+    return host[4:] if host.startswith("www.") else host
+
+
+def domain_matches(host: str, targets: list[str]) -> str:
+    """Return matching target domain if host equals or is a subdomain of target."""
+    if not host:
+        return ""
+    for t in targets:
+        norm_t = t.strip().lower()
+        if norm_t and (host == norm_t or host.endswith("." + norm_t)):
+            return norm_t
+    return ""
+
+
+def match_negative_rule(
+    text: str, rules: list[dict[str, Any]]
+) -> tuple[str, str] | None:
+    """Fail-closed check: return (pattern, rule_code) if text hits any negative rule."""
+    lower = text.lower()
+    for rule in rules:
+        pattern = str(rule.get("pattern", "")).strip().lower()
+        if pattern and pattern in lower:
+            return pattern, str(rule.get("rule_code", "NEG_CUSTOM"))
+    return None
+
+
+def matches_include_terms(text: str, include_terms: list[str]) -> bool:
+    """Return True if include_terms is empty or text contains at least one term."""
+    if not include_terms:
+        return True
+    lower = text.lower()
+    return any(term.lower() in lower for term in include_terms)
+
+
+def evaluate_serp_payload(
+    pool: DomainPool,
+    snapshot_id: int,
+    keyword_id: int,
+    payload: dict[str, Any],
+    competitor_domains: list[str],
+    noise_domains: list[str],
+) -> tuple[str, list[str], list[str]]:
+    """Persist SERP evidences and classify keyword into HIGH_FIT, MEDIUM_FIT, or DRIFT_RISK."""
+    comp_hits: list[str] = []
+    noise_hits: list[str] = []
+
+    for bucket_name, result_type in (("ads", "ad"), ("organic", "organic")):
+        for idx, item in enumerate(payload.get(bucket_name, []), start=1):
+            url = (item.get("link") or "").strip()
+            if not url:
+                continue
+            host = extract_domain(url)
+            matched_comp = domain_matches(host, competitor_domains)
+            matched_noise = domain_matches(host, noise_domains)
+            if matched_comp and matched_comp not in comp_hits:
+                comp_hits.append(matched_comp)
+            if matched_noise and matched_noise not in noise_hits:
+                noise_hits.append(matched_noise)
+            pool.add_serp_evidence(
+                snapshot_id=snapshot_id,
+                keyword_id=keyword_id,
+                result_type=result_type,
+                position=item.get("position", idx),
+                domain=host,
+                url=url,
+                title=(item.get("title") or "").strip(),
+                snippet=(item.get("description") or item.get("snippet") or "").strip(),
+                is_competitor=bool(matched_comp),
+                is_noise=bool(matched_noise),
+            )
+
+    pool.conn.commit()
+    if noise_hits and not comp_hits:
+        return "DRIFT_RISK", comp_hits, noise_hits
+    if comp_hits:
+        return "HIGH_FIT", comp_hits, noise_hits
+    return "MEDIUM_FIT", comp_hits, noise_hits
+
+
+def compute_gate_verdict(verified_count: int, high_fit_count: int, drift_count: int) -> str:
+    """Compute iteration ROI gate verdict to prevent scaling noisy branches."""
+    if verified_count < 3:
+        return "NEEDS_MORE_DATA"
+    high_rate = high_fit_count / verified_count
+    drift_rate = drift_count / verified_count
+    if drift_rate > 0.15:
+        return "HOLD_HIGH_DRIFT"
+    if high_rate < 0.15:
+        return "HOLD_LOW_FIT"
+    return "PROMOTE_AND_SCALE"
+
+
+def run_expansion(
+    pool: DomainPool,
+    api_key: str,
+    gl: str = "us",
+    hl: str = "en",
+    rounds: int = 2,
+    max_calls: int = 25,
+    use_autocomplete: bool = True,
+    delay_sec: float = 0.2,
+    serper_fn: Callable[..., dict[str, Any]] = call_serper,
+    autocomplete_fn: Callable[..., list[str]] = fetch_google_autocomplete,
+) -> dict[str, Any]:
+    """Execute bounded BFS expansion with fail-closed negative filtering and ROI gate."""
+    run_id = f"run-{uuid.uuid4().hex[:10]}"
+    norm_gl = normalize_gl(gl)
+    pool.start_run(run_id, norm_gl, hl)
+
+    include_terms: list[str] = pool.get_meta("include_terms", []) or []
+    competitor_domains: list[str] = pool.get_meta("competitor_domains", []) or []
+    noise_domains: list[str] = pool.get_meta("noise_domains", []) or []
+    negative_rules = pool.list_negative_rules()
+
+    api_calls = 0
+    discovered_count = 0
+    high_fit_count = 0
+    drift_count = 0
+    rejected_count = 0
+    verified_count = 0
+
+    def register_candidate(
+        cand: str,
+        scenario_id: str,
+        source_type: str,
+        parent_query: str,
+    ) -> None:
+        nonlocal discovered_count, rejected_count
+        cleaned = " ".join(cand.strip().split())
+        if not cleaned:
+            return
+        neg = match_negative_rule(cleaned, negative_rules)
+        if neg is not None:
+            pattern, rule_code = neg
+            pool.increment_rule_hit(pattern)
+            _, is_new = pool.upsert_keyword(
+                keyword=cleaned,
+                scenario_id=scenario_id,
+                source_type=source_type,
+                run_id=run_id,
+                parent_keyword=parent_query,
+                gl=norm_gl,
+                hl=hl,
+                initial_state="REJECTED",
+                rule_code=rule_code,
+                note=f"Matched negative pattern '{pattern}'",
+            )
+            if is_new:
+                rejected_count += 1
+            return
+
+        if not matches_include_terms(cleaned, include_terms):
+            _, is_new = pool.upsert_keyword(
+                keyword=cleaned,
+                scenario_id=scenario_id,
+                source_type=source_type,
+                run_id=run_id,
+                parent_keyword=parent_query,
+                gl=norm_gl,
+                hl=hl,
+                initial_state="REJECTED",
+                rule_code="OUT_OF_DOMAIN",
+                note="Missing required domain include_terms",
+            )
+            if is_new:
+                rejected_count += 1
+            return
+
+        _, is_new = pool.upsert_keyword(
+            keyword=cleaned,
+            scenario_id=scenario_id,
+            source_type=source_type,
+            run_id=run_id,
+            parent_keyword=parent_query,
+            gl=norm_gl,
+            hl=hl,
+            initial_state="DISCOVERED",
+        )
+        if is_new:
+            discovered_count += 1
+
+    for _round_idx in range(1, rounds + 1):
+        if api_calls >= max_calls:
+            break
+        frontier = pool.fetch_frontier(limit=max_calls - api_calls)
+        if not frontier:
+            break
+
+        for item in frontier:
+            if api_calls >= max_calls:
+                break
+            kw_id = int(item["keyword_id"])
+            query = item["keyword_display"]
+            scenario_id = item["scenario_id"]
+
+            # Re-check fail-closed negative rules before spending an API call
+            neg = match_negative_rule(query, negative_rules)
+            if neg is not None:
+                pattern, rule_code = neg
+                pool.increment_rule_hit(pattern)
+                pool.transition_keyword(
+                    keyword_id=kw_id,
+                    to_state="REJECTED",
+                    run_id=run_id,
+                    stage="pre_search_gate",
+                    rule_code=rule_code,
+                    note=f"Matched negative pattern '{pattern}'",
+                )
+                rejected_count += 1
+                continue
+
+            payload = serper_fn(query=query, api_key=api_key, gl=norm_gl, hl=hl)
+            api_calls += 1
+            snapshot_id = pool.save_raw_snapshot(run_id, query, norm_gl, hl, payload)
+
+            state, comp_hits, noise_hits = evaluate_serp_payload(
+                pool=pool,
+                snapshot_id=snapshot_id,
+                keyword_id=kw_id,
+                payload=payload,
+                competitor_domains=competitor_domains,
+                noise_domains=noise_domains,
+            )
+            verified_count += 1
+            if state == "HIGH_FIT":
+                high_fit_count += 1
+            elif state == "DRIFT_RISK":
+                drift_count += 1
+
+            pool.transition_keyword(
+                keyword_id=kw_id,
+                to_state=state,
+                run_id=run_id,
+                stage="serp_verify",
+                snapshot_id=snapshot_id,
+                evidence_ref=",".join(comp_hits or noise_hits),
+                note=f"competitors={len(comp_hits)}, noise={len(noise_hits)}",
+            )
+
+            # Never expand children of a DRIFT_RISK parent
+            if state == "DRIFT_RISK":
+                continue
+
+            if use_autocomplete:
+                for ac in autocomplete_fn(query=query, gl=norm_gl, hl=hl):
+                    register_candidate(ac, scenario_id, "autocomplete", query)
+
+            for rel in payload.get("relatedSearches", []):
+                register_candidate(
+                    (rel.get("query") or ""), scenario_id, "relatedSearches", query
+                )
+            for paa in payload.get("peopleAlsoAsk", []):
+                register_candidate(
+                    (paa.get("question") or ""), scenario_id, "peopleAlsoAsk", query
+                )
+            for ad in payload.get("ads", []):
+                register_candidate(
+                    (ad.get("title") or ""), scenario_id, "ad_title", query
+                )
+
+            if delay_sec > 0:
+                time.sleep(delay_sec)
+
+    verdict = compute_gate_verdict(verified_count, high_fit_count, drift_count)
+    pool.finish_run(
+        run_id=run_id,
+        api_calls=api_calls,
+        discovered_count=discovered_count,
+        high_fit_count=high_fit_count,
+        drift_count=drift_count,
+        rejected_count=rejected_count,
+        gate_verdict=verdict,
+    )
+    return {
+        "run_id": run_id,
+        "api_calls": api_calls,
+        "verified_count": verified_count,
+        "discovered_count": discovered_count,
+        "high_fit_count": high_fit_count,
+        "drift_count": drift_count,
+        "rejected_count": rejected_count,
+        "gate_verdict": verdict,
+    }
