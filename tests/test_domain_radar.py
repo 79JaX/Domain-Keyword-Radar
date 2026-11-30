@@ -269,7 +269,8 @@ class DomainRadarTests(unittest.TestCase):
             matches_competitor_brand("tennant autonomous floor scrubber", ["tennantco.com"]),
             "tennant",
         )
-        self.assertTrue(any(p == "china" for p, _, _ in BUILTIN_AD_SAFETY_RULES))
+        self.assertTrue(any(p == "jobs" for p, _, _ in BUILTIN_AD_SAFETY_RULES))
+        self.assertFalse(any(p == "china" for p, _, _ in BUILTIN_AD_SAFETY_RULES))
         tier_q, _ = compute_keyword_priority("What is a floor scrubber?", "HIGH_FIT", "peopleAlsoAsk", 0, 1)
         self.assertEqual(tier_q, "DROP")
         tier_cb, _ = compute_keyword_priority(

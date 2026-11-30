@@ -14,22 +14,10 @@ from .providers import call_serpapi_google, call_serper, fetch_google_autocomple
 
 
 BUILTIN_AD_SAFETY_RULES: list[tuple[str, str, str]] = [
-    ("china", "NEG_GEO_SOURCING", "Non-target OEM/sourcing geo"),
-    ("india", "NEG_GEO_SOURCING", "Non-target geo"),
-    ("alibaba", "NEG_GEO_SOURCING", "Wholesale sourcing noise"),
-    ("made in china", "NEG_GEO_SOURCING", "OEM sourcing noise"),
-    ("market", "NEG_REPORT_ACADEMIC", "Market research report noise"),
-    ("forecast", "NEG_REPORT_ACADEMIC", "Market forecast report noise"),
-    ("statistics", "NEG_REPORT_ACADEMIC", "Academic/statistics noise"),
-    ("pdf", "NEG_REPORT_ACADEMIC", "Document/PDF noise"),
+    ("free", "NEG_LOW_INTENT", "Freebie seeker noise"),
     ("jobs", "NEG_JOBS_REPAIR", "Recruitment/jobs noise"),
     ("salary", "NEG_JOBS_REPAIR", "Recruitment/salary noise"),
     ("career", "NEG_JOBS_REPAIR", "Recruitment/career noise"),
-    ("repair", "NEG_JOBS_REPAIR", "After-sales repair noise"),
-    ("spare parts", "NEG_JOBS_REPAIR", "Parts/maintenance noise"),
-    ("manual", "NEG_JOBS_REPAIR", "User manual lookup noise"),
-    ("free", "NEG_LOW_INTENT", "Freebie seeker noise"),
-    ("for home", "NEG_CONSUMER_HOME", "Consumer home use noise"),
 ]
 
 COMMERCIAL_INTENT_MODIFIERS: dict[str, tuple[str, ...]] = {
