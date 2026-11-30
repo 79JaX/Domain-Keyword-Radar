@@ -110,22 +110,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     latest_verdict = runs[0]["gate_verdict"] if runs else "PENDING"
     has_volume_data = any(k["search_volume"] is not None for k in keywords)
 
-    # 1. Country Opportunity Rows
-    country_cards = []
-    for c in countries:
-        tier_cls = "tier1" if "Tier 1" in c["tier"] else ("tier2" if "Tier 2" in c["tier"] else "tier3")
-        score = float(c["market_score"])
-        country_cards.append(
-            f"<div class='mkt-card'>"
-            f"<div class='mkt-head'><div><strong>{_esc(c['country_name'])}</strong> "
-            f"<span class='pill'>{_esc(c['gl'].upper())}/{_esc(c['hl'])}</span></div>"
-            f"<span class='tier {tier_cls}'>{_esc(c['tier'])}</span></div>"
-            f"<div class='score-row'><div class='bar-bg'><div class='bar-fill' style='width:{min(100, score)}%'></div></div>"
-            f"<span class='score-num'>{score:.1f}</span></div>"
-            f"<div class='mkt-metrics'>竞品命中: <b>{c['competitor_hits']}</b> · 本土下拉词: <b>{c['autocomplete_count']}</b> · 实时广告: <b>{c['ads_detected']}</b></div>"
-            f"<div class='muted'>{_esc(c['rationale'])}</div>"
-            f"</div>"
-        )
+    # 1. Country Opportunity Cards + Per-Country Optimal Keywords
+    # (rendered after enriched_rows so each country shows its top P0/P1/P2 keywords)
 
     # 2. Domain Architecture HTML
     cap_cards = "".join(
@@ -186,6 +172,42 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 
     enriched_rows.sort(key=lambda item: item[0], reverse=True)
     prio_counts = Counter(item[1] for item in enriched_rows)
+
+    best_kws_by_gl: dict[str, list[str]] = defaultdict(list)
+    seen_gl_var: dict[str, set[str]] = defaultdict(set)
+    for _score, prio, _rd, k, _ads, _orgs in enriched_rows:
+        if prio in {"P0", "P1", "P2"} and not k["keyword_display"].endswith("?"):
+            g = k["gl"].upper()
+            vk = _close_variant_key(k["keyword_display"])
+            if vk not in seen_gl_var[g] and len(best_kws_by_gl[g]) < 5:
+                seen_gl_var[g].add(vk)
+                best_kws_by_gl[g].append(f"[{prio}] {k['keyword_display'].lower()}")
+
+    country_cards = []
+    for c in countries:
+        tier_cls = "tier1" if "Tier 1" in c["tier"] else ("tier2" if "Tier 2" in c["tier"] else "tier3")
+        score = float(c["market_score"])
+        g_code = c["gl"].upper()
+        rec_kws = best_kws_by_gl.get(g_code, [])
+        rec_html = (
+            "<div style='margin-top:8px'><b>该国推荐投：</b><br>"
+            + " ".join(f"<code>{_esc(rk)}</code>" for rk in rec_kws)
+            + "</div>"
+            if rec_kws
+            else ""
+        )
+        country_cards.append(
+            f"<div class='mkt-card'>"
+            f"<div class='mkt-head'><div><strong>{_esc(c['country_name'])}</strong> "
+            f"<span class='pill'>{_esc(g_code)}/{_esc(c['hl'])}</span></div>"
+            f"<span class='tier {tier_cls}'>{_esc(c['tier'])}</span></div>"
+            f"<div class='score-row'><div class='bar-bg'><div class='bar-fill' style='width:{min(100, score)}%'></div></div>"
+            f"<span class='score-num'>{score:.1f}</span></div>"
+            f"<div class='mkt-metrics'>竞品命中: <b>{c['competitor_hits']}</b> · 本土下拉词: <b>{c['autocomplete_count']}</b> · 实时广告: <b>{c['ads_detected']}</b></div>"
+            f"<div class='muted'>{_esc(c['rationale'])}</div>"
+            f"{rec_html}"
+            f"</div>"
+        )
 
     kw_table_rows = []
     for _score, prio, round_num, k, ad_evs, org_evs in enriched_rows:
