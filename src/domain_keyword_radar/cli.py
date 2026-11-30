@@ -18,7 +18,13 @@ from .doc_parser import (
     decompose_doc_with_llm,
     load_product_document,
 )
-from .evaluator import match_negative_rule, matches_include_terms, probe_ads_for_keywords, run_expansion
+from .evaluator import (
+    BUILTIN_AD_SAFETY_RULES,
+    match_negative_rule,
+    matches_include_terms,
+    probe_ads_for_keywords,
+    run_expansion,
+)
 from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
@@ -54,6 +60,8 @@ def cmd_init(args: argparse.Namespace) -> None:
         if "target_markets" in cfg:
             pool.set_meta("target_markets", cfg["target_markets"])
 
+        for pat, code, why in BUILTIN_AD_SAFETY_RULES:
+            pool.add_negative_rule(pattern=pat, rule_code=code, reason=why)
         for term in cfg.get("exclude_terms", []):
             pool.add_negative_rule(
                 pattern=term,
@@ -595,6 +603,8 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
         if "target_markets" in cfg:
             pool.set_meta("target_markets", cfg["target_markets"])
 
+        for pat, code, why in BUILTIN_AD_SAFETY_RULES:
+            pool.add_negative_rule(pattern=pat, rule_code=code, reason=why)
         for term in cfg.get("exclude_terms", []):
             pool.add_negative_rule(
                 pattern=term,

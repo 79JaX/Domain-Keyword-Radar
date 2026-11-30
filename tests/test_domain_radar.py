@@ -18,9 +18,13 @@ from domain_keyword_radar.doc_parser import (  # noqa: E402
     is_http_url,
 )
 from domain_keyword_radar.evaluator import (  # noqa: E402
+    BUILTIN_AD_SAFETY_RULES,
     compute_gate_verdict,
     compute_keyword_priority,
     evaluate_serp_payload,
+    has_foreign_geo,
+    is_informational_question,
+    matches_competitor_brand,
     probe_ads_for_keywords,
     run_expansion,
 )
@@ -252,6 +256,18 @@ class DomainRadarTests(unittest.TestCase):
         items = groups[("US", "s1")]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["keyword"], "commercial cleaning robot for sale")
+
+    def test_root_cause_b2b_ad_guards(self) -> None:
+        self.assertEqual(has_foreign_geo("commercial cleaning robot singapore", "us"), "sg")
+        self.assertIsNone(has_foreign_geo("commercial cleaning robot", "us"))
+        self.assertTrue(is_informational_question("What is an autonomous floor scrubber?"))
+        self.assertEqual(
+            matches_competitor_brand("tennant autonomous floor scrubber", ["tennantco.com"]),
+            "tennant",
+        )
+        self.assertTrue(any(p == "china" for p, _, _ in BUILTIN_AD_SAFETY_RULES))
+        tier_q, _ = compute_keyword_priority("What is a floor scrubber?", "HIGH_FIT", "peopleAlsoAsk", 0, 1)
+        self.assertEqual(tier_q, "DROP")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import html
 from collections import Counter, defaultdict
 from typing import Any
 
-from .evaluator import compute_keyword_priority
+from .evaluator import compute_keyword_priority, matches_competitor_brand
 from .pools import DomainPool
 
 
@@ -39,7 +39,9 @@ def _close_variant_key(text: str) -> str:
 
 
 def _build_ad_recommendations(
-    keywords: list[dict[str, Any]], rules: list[dict[str, Any]]
+    keywords: list[dict[str, Any]],
+    rules: list[dict[str, Any]],
+    competitor_domains: list[str] | None = None,
 ) -> tuple[dict[tuple[str, str], list[dict[str, str]]], list[str]]:
     """Group commercial keywords by (gl, scenario) and compile negative keyword list."""
     ad_groups: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
@@ -85,7 +87,9 @@ def _build_ad_recommendations(
         if foreign_geo:
             continue
 
-        group_key = (kw["gl"].upper(), kw["scenario_id"])
+        comp_brand = matches_competitor_brand(text, competitor_domains or [])
+        scenario_bucket = "competitor_brands" if comp_brand else kw["scenario_id"]
+        group_key = (kw["gl"].upper(), scenario_bucket)
         variant_key = _close_variant_key(text)
         if variant_key in seen_variants[group_key]:
             continue
@@ -115,6 +119,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     keywords = pool.list_keywords()
     runs = pool.list_runs()
     competitors = pool.get_competitor_summary()
+    competitor_domains: list[str] = pool.get_meta("competitor_domains", []) or []
     rules = pool.list_negative_rules()
     countries = pool.list_country_profiles()
     episodes = pool.list_episodes(limit=30)
@@ -131,7 +136,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     )
     state_counts = Counter(k["state"] for k in keywords)
     country_codes = sorted({k["gl"].upper() for k in keywords})
-    ad_groups, negatives = _build_ad_recommendations(keywords, rules)
+    ad_groups, negatives = _build_ad_recommendations(keywords, rules, competitor_domains)
     latest_verdict = runs[0]["gate_verdict"] if runs else "PENDING"
     has_volume_data = any(k["search_volume"] is not None for k in keywords)
 
@@ -192,6 +197,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
             ad_count=len(ad_evs),
             comp_count=comp_cnt,
             search_volume=k["search_volume"],
+            competitor_domains=competitor_domains,
         )
         enriched_rows.append((prio_score, prio, round_num, k, ad_evs, org_evs))
 

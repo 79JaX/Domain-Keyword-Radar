@@ -11,6 +11,84 @@ from .pools import DomainPool
 from .providers import call_serpapi_google, call_serper, fetch_google_autocomplete, normalize_gl
 
 
+BUILTIN_AD_SAFETY_RULES: list[tuple[str, str, str]] = [
+    ("china", "NEG_GEO_SOURCING", "Non-target OEM/sourcing geo"),
+    ("india", "NEG_GEO_SOURCING", "Non-target geo"),
+    ("alibaba", "NEG_GEO_SOURCING", "Wholesale sourcing noise"),
+    ("made in china", "NEG_GEO_SOURCING", "OEM sourcing noise"),
+    ("market", "NEG_REPORT_ACADEMIC", "Market research report noise"),
+    ("forecast", "NEG_REPORT_ACADEMIC", "Market forecast report noise"),
+    ("statistics", "NEG_REPORT_ACADEMIC", "Academic/statistics noise"),
+    ("pdf", "NEG_REPORT_ACADEMIC", "Document/PDF noise"),
+    ("jobs", "NEG_JOBS_REPAIR", "Recruitment/jobs noise"),
+    ("salary", "NEG_JOBS_REPAIR", "Recruitment/salary noise"),
+    ("career", "NEG_JOBS_REPAIR", "Recruitment/career noise"),
+    ("repair", "NEG_JOBS_REPAIR", "After-sales repair noise"),
+    ("spare parts", "NEG_JOBS_REPAIR", "Parts/maintenance noise"),
+    ("manual", "NEG_JOBS_REPAIR", "User manual lookup noise"),
+]
+
+GEO_COUNTRY_MARKERS: dict[str, tuple[str, ...]] = {
+    "us": ("usa", "united states", "america"),
+    "gb": ("uk", "united kingdom", "britain"),
+    "sg": ("singapore",),
+    "my": ("malaysia",),
+    "ae": ("uae", "dubai", "emirates"),
+    "de": ("germany", "deutschland"),
+    "fr": ("france",),
+    "es": ("spain", "espana"),
+    "pl": ("poland", "polska"),
+    "ca": ("canada",),
+    "au": ("australia",),
+    "jp": ("japan",),
+}
+
+QUESTION_PREFIXES = ("what ", "how ", "why ", "can ", "is ", "are ", "which ", "when ", "where ")
+
+
+def is_informational_question(text: str) -> bool:
+    """Return True for informational questions unsuitable for direct commercial ad groups."""
+    cleaned = text.strip()
+    lower = cleaned.lower()
+    return cleaned.endswith("?") or lower.startswith(QUESTION_PREFIXES)
+
+
+def has_foreign_geo(text: str, current_gl: str) -> str | None:
+    """Return foreign gl code if text explicitly targets a different country than current_gl."""
+    norm_gl = normalize_gl(current_gl)
+    padded = f" {text.lower().strip()} "
+    for g_code, markers in GEO_COUNTRY_MARKERS.items():
+        if g_code == norm_gl:
+            continue
+        for m in markers:
+            if f" {m} " in padded or padded.strip().endswith(f" {m}"):
+                return g_code
+    return None
+
+
+def extract_competitor_stems(competitor_domains: list[str]) -> list[str]:
+    """Extract brand stems from competitor domains (e.g. tennantco.com -> tennant)."""
+    stems: list[str] = []
+    for dom in competitor_domains:
+        host = dom.lower().strip().split(".")[0]
+        if host.endswith("co") and len(host) > 5:
+            host = host[:-2]
+        if host.endswith("robotics") and len(host) > 10:
+            stems.append(host[:-8])
+        if len(host) >= 4 and host not in stems:
+            stems.append(host)
+    return stems
+
+
+def matches_competitor_brand(text: str, competitor_domains: list[str]) -> str | None:
+    """Return matching competitor stem if query explicitly names a competitor brand."""
+    lower = text.lower()
+    for stem in extract_competitor_stems(competitor_domains):
+        if stem in lower:
+            return stem
+    return None
+
+
 def extract_domain(url: str) -> str:
     """Extract normalized lowercase hostname without www. prefix."""
     if not url:
@@ -148,6 +226,24 @@ def run_expansion(
         cleaned = " ".join(cand.strip().split())
         if not cleaned:
             return
+        foreign = has_foreign_geo(cleaned, norm_gl)
+        if foreign is not None:
+            _, is_new = pool.upsert_keyword(
+                keyword=cleaned,
+                scenario_id=scenario_id,
+                source_type=source_type,
+                run_id=run_id,
+                parent_keyword=parent_query,
+                round_num=round_num,
+                gl=norm_gl,
+                hl=hl,
+                initial_state="REJECTED",
+                rule_code="NEG_FOREIGN_GEO",
+                note=f"Targets foreign market '{foreign}' during '{norm_gl}' run",
+            )
+            if is_new:
+                rejected_count += 1
+            return
         neg = match_negative_rule(cleaned, negative_rules)
         if neg is not None:
             pattern, rule_code = neg
@@ -243,6 +339,16 @@ def run_expansion(
                 competitor_domains=competitor_domains,
                 noise_domains=noise_domains,
             )
+            # Never promote informational questions or competitor-branded queries into generic HIGH_FIT
+            comp_brand = matches_competitor_brand(query, competitor_domains)
+            rule_tag = ""
+            if state == "HIGH_FIT" and is_informational_question(query):
+                state = "MEDIUM_FIT"
+                rule_tag = "INFO_QUESTION"
+            elif state == "HIGH_FIT" and comp_brand:
+                state = "MEDIUM_FIT"
+                rule_tag = f"COMP_BRAND:{comp_brand}"
+
             verified_count += 1
             if state == "HIGH_FIT":
                 high_fit_count += 1
@@ -255,6 +361,7 @@ def run_expansion(
                 run_id=run_id,
                 stage="serp_verify",
                 snapshot_id=snapshot_id,
+                rule_code=rule_tag,
                 evidence_ref=",".join(comp_hits or noise_hits),
                 note=f"competitors={len(comp_hits)}, noise={len(noise_hits)}",
             )
@@ -384,11 +491,19 @@ def compute_keyword_priority(
     ad_count: int,
     comp_count: int,
     search_volume: int | None = None,
+    competitor_domains: list[str] | None = None,
 ) -> tuple[str, int]:
     """Compute actionable ad priority tier (P0/P1/P2/DROP) and numeric sort score."""
     word_count = len(keyword.split())
-    if state in {"REJECTED", "DRIFT_RISK"} or (word_count > 5 and source_type == "seed"):
+    if (
+        state in {"REJECTED", "DRIFT_RISK"}
+        or (word_count > 5 and source_type == "seed")
+        or is_informational_question(keyword)
+    ):
         return "DROP", 0
+
+    if competitor_domains and matches_competitor_brand(keyword, competitor_domains):
+        return "P2", 90
 
     vol_bonus = min(20, (search_volume or 0) // 50) if search_volume else 0
     short_bonus = 10 if 2 <= word_count <= 4 else 0
