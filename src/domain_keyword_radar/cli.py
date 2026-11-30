@@ -12,7 +12,7 @@ import uuid
 from collections import Counter
 from typing import Any
 
-from .dashboard_html import generate_html_dashboard
+from .dashboard_html import generate_html_dashboard, generate_portfolio_dashboard
 from .doc_parser import (
     build_heuristic_playbook,
     decompose_doc_with_llm,
@@ -519,6 +519,11 @@ def cmd_show_d(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_portfolio_report(args: argparse.Namespace) -> None:
+    out = generate_portfolio_dashboard(args.dbs, args.out)
+    print(json.dumps({"portfolio_html": out, "databases": args.dbs}, ensure_ascii=False, indent=2))
+
+
 def cmd_review_kw(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
@@ -863,6 +868,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_show_d = sub.add_parser("show-d", help="Print current Domain Model D (A U R)")
     p_show_d.add_argument("--db", required=True)
     p_show_d.set_defaults(func=cmd_show_d)
+
+    p_port = sub.add_parser("portfolio-report", help="Generate one unified HTML dashboard across multiple product DBs")
+    p_port.add_argument("--dbs", nargs="+", required=True)
+    p_port.add_argument("--out", required=True)
+    p_port.set_defaults(func=cmd_portfolio_report)
 
     p_aud = sub.add_parser("audit-evidence", help="Verify every keyword has traceable evidence")
     p_aud.add_argument("--db", required=True)

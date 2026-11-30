@@ -141,6 +141,12 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         or k["last_snapshot_id"] is not None
     )
     state_counts = Counter(k["state"] for k in keywords)
+    reject_reasons = Counter(
+        (k["rule_code"] or "UNKNOWN_RULE") for k in keywords if k["state"] == "REJECTED"
+    )
+    reject_summary_html = " · ".join(
+        f"<code>{_esc(code)}</code>: {cnt}" for code, cnt in reject_reasons.most_common(6)
+    )
     country_codes = sorted({k["gl"].upper() for k in keywords})
     ad_groups, negatives = _build_ad_recommendations(keywords, rules, competitor_domains)
     latest_verdict = runs[0]["gate_verdict"] if runs else "PENDING"
@@ -511,6 +517,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       </div>
     </div>
     <div class="card"><h3>Fail-Closed 否定边界规则池</h3>
+      <p class="muted"><strong>拦截原因分布：</strong>{reject_summary_html or '暂无拦截记录'}</p>
       <table><thead><tr><th>词根模式</th><th>规则代码</th><th>命中数</th><th>拦截原因</th></tr></thead>
       <tbody>{rule_rows}</tbody></table>
     </div>
@@ -624,4 +631,91 @@ function copyText(btn) {{
 """
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html_doc)
+    return out_path
+
+
+def generate_portfolio_dashboard(db_paths: list[str], out_path: str) -> str:
+    """Combine multiple product SQLite DBs into one unified multi-product HTML dashboard."""
+    import os
+    import tempfile
+
+    sections: list[tuple[str, str, int, int, int]] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for idx, db_path in enumerate(db_paths):
+            if not os.path.exists(db_path):
+                continue
+            pool = DomainPool(db_path)
+            try:
+                name = pool.get_meta("product_name", os.path.basename(db_path))
+                kws = pool.list_keywords()
+                high_cnt = sum(1 for k in kws if k["state"] == "HIGH_FIT")
+                mkt_cnt = len(pool.list_country_profiles())
+                single_html = os.path.join(tmp, f"p_{idx}.html")
+                generate_html_dashboard(pool, single_html)
+                with open(single_html, "r", encoding="utf-8") as f:
+                    raw = f.read()
+                sections.append((name, raw, len(kws), high_cnt, mkt_cnt))
+            finally:
+                pool.close()
+
+    if not sections:
+        raise SystemExit("No valid databases provided for portfolio dashboard.")
+
+    buttons = []
+    cards = []
+    frames = []
+    for idx, (name, raw_html, total_kw, high_cnt, mkt_cnt) in enumerate(sections):
+        active = "active" if idx == 0 else ""
+        buttons.append(
+            f"<button class='p-btn {active}' onclick='switchProduct({idx}, this)'>{_esc(name)}</button>"
+        )
+        cards.append(
+            f"<div class='p-stat'><strong>{_esc(name)}</strong>"
+            f"<div class='muted'>词数 {total_kw} · HIGH_FIT {high_cnt} · 探测国家 {mkt_cnt}</div></div>"
+        )
+        srcdoc = html.escape(raw_html, quote=True)
+        disp = "block" if idx == 0 else "none"
+        frames.append(
+            f"<iframe id='pframe-{idx}' class='p-frame' style='display:{disp}' srcdoc=\"{srcdoc}\"></iframe>"
+        )
+
+    portfolio_html = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Domain Keyword Radar — 多产品统一看板</title>
+<style>
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:#0f172a; color:#e2e8f0; display:flex; flex-direction:column; height:100vh; }}
+  .topbar {{ background:#0f172a; border-bottom:1px solid #334155; padding:12px 20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }}
+  .brand {{ font-weight:700; font-size:16px; color:#f8fafc; }}
+  .p-tabs {{ display:flex; gap:8px; flex-wrap:wrap; }}
+  .p-btn {{ background:#1e293b; color:#cbd5e1; border:1px solid #334155; border-radius:8px; padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; }}
+  .p-btn.active {{ background:#4f46e5; color:#fff; border-color:#4f46e5; }}
+  .summary-bar {{ background:#111827; border-bottom:1px solid #1f2937; padding:8px 20px; display:flex; gap:18px; flex-wrap:wrap; font-size:12px; }}
+  .p-stat .muted {{ color:#94a3b8; }}
+  .p-frame {{ flex:1; width:100%; border:none; background:#f8fafc; }}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Domain Keyword Radar · 多产品总控台</div>
+    <div class="p-tabs">{''.join(buttons)}</div>
+  </div>
+  <div class="summary-bar">{''.join(cards)}</div>
+  {''.join(frames)}
+<script>
+function switchProduct(idx, btn) {{
+  document.querySelectorAll('.p-frame').forEach(f => f.style.display = 'none');
+  document.querySelectorAll('.p-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('pframe-' + idx).style.display = 'block';
+  btn.classList.add('active');
+}}
+</script>
+</body>
+</html>
+"""
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(portfolio_html)
     return out_path
