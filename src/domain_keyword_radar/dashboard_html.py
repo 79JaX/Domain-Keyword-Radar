@@ -44,8 +44,25 @@ def _build_ad_recommendations(
     """Group commercial keywords by (gl, scenario) and compile negative keyword list."""
     ad_groups: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
     seen_variants: dict[tuple[str, str], set[str]] = defaultdict(set)
-    soft_c_noise = ("free", "no sign up", "reddit", "open source", "local", "gratis", "kostenlos", "無料")
+    soft_c_noise = ("free", "no sign up", "reddit", "open source", "local", "gratis", "kostenlos", "無料", "market")
     question_prefixes = ("what ", "how ", "why ", "can ", "is ", "are ", "which ")
+    geo_markers = {
+        "us": ("usa", "united states", "america"),
+        "uk": ("uk", "united kingdom", "britain"),
+        "gb": ("uk", "united kingdom", "britain"),
+        "sg": ("singapore",),
+        "my": ("malaysia",),
+        "ae": ("uae", "dubai", "emirates"),
+        "de": ("germany", "deutschland"),
+        "fr": ("france",),
+        "es": ("spain", "espana"),
+        "pl": ("poland", "polska"),
+        "ca": ("canada",),
+        "au": ("australia",),
+        "jp": ("japan",),
+        "cn": ("china",),
+        "in": ("india",),
+    }
 
     for kw in keywords:
         if kw["state"] not in {"HIGH_FIT", "MEDIUM_FIT"}:
@@ -58,6 +75,14 @@ def _build_ad_recommendations(
             continue
         word_count = len(text.split())
         if word_count > 5 and kw["source_type"] == "seed":
+            continue
+
+        gl_lower = kw["gl"].lower()
+        foreign_geo = any(
+            g_code != gl_lower and any(f" {m}" in f" {lower} " or lower.endswith(m) for m in markers)
+            for g_code, markers in geo_markers.items()
+        )
+        if foreign_geo:
             continue
 
         group_key = (kw["gl"].upper(), kw["scenario_id"])
