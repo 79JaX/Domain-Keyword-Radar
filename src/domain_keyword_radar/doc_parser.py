@@ -2,6 +2,7 @@
 
 Supports:
   - Feishu/Lark docx URLs or tokens (via `lark-cli docs +fetch`)
+  - Public product intro/landing page URLs (`http://` / `https://`)
   - Local .md, .txt, and .docx files (stdlib zipfile + XML parsing)
   - Optional OpenAI/DeepSeek-compatible LLM decomposition into a Domain Playbook
   - Deterministic heuristic fallback when no LLM key is provided
@@ -34,13 +35,52 @@ def is_feishu_doc_ref(source: str) -> bool:
 
 
 def html_to_text(raw_html: str) -> str:
-    """Convert Feishu HTML content into clean structured text."""
-    text = re.sub(r"<(h[1-6]|p|li|tr|blockquote)[^>]*>", "\n", raw_html, flags=re.I)
+    """Convert HTML content into clean structured text (stripping script/style/nav)."""
+    cleaned = re.sub(
+        r"<(script|style|noscript|svg)[^>]*>.*?</\1>",
+        " ",
+        raw_html,
+        flags=re.I | re.S,
+    )
+    text = re.sub(r"<(h[1-6]|p|li|tr|blockquote|section|div)[^>]*>", "\n", cleaned, flags=re.I)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", " ", text)
     text = html.unescape(text)
     lines = [" ".join(line.split()) for line in text.splitlines()]
     return "\n".join(line for line in lines if line)
+
+
+def is_http_url(source: str) -> bool:
+    """Return True if source is an HTTP/HTTPS web page URL (non-Feishu)."""
+    s = source.strip().lower()
+    return (s.startswith("http://") or s.startswith("https://")) and not is_feishu_doc_ref(source)
+
+
+def fetch_web_page(url: str, timeout: int = 20) -> tuple[str, str]:
+    """Fetch a public product intro/landing page and extract title + clean text."""
+    req = urllib.request.Request(
+        url.strip(),
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_html = resp.read().decode("utf-8", errors="replace")
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, flags=re.I | re.S)
+    title = html.unescape(title_match.group(1)).strip() if title_match else url.strip()
+    meta_match = re.search(
+        r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
+        raw_html,
+        flags=re.I | re.S,
+    )
+    meta_desc = html.unescape(meta_match.group(1)).strip() if meta_match else ""
+    body_text = html_to_text(raw_html)
+    full_text = f"{meta_desc}\n\n{body_text}".strip() if meta_desc else body_text
+    return title, full_text
 
 
 def fetch_feishu_doc(doc_ref: str) -> tuple[str, str]:
@@ -85,9 +125,11 @@ def read_docx_text(path: str) -> str:
 
 
 def load_product_document(source: str) -> tuple[str, str]:
-    """Load product document title and plain text from Feishu URL/token or local file."""
+    """Load product title and plain text from Feishu URL, web page URL, or local file."""
     if is_feishu_doc_ref(source):
         return fetch_feishu_doc(source)
+    if is_http_url(source):
+        return fetch_web_page(source)
 
     if not os.path.exists(source):
         raise FileNotFoundError(f"Product document not found: {source}")

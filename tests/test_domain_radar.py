@@ -15,6 +15,7 @@ from domain_keyword_radar.doc_parser import (  # noqa: E402
     build_heuristic_playbook,
     html_to_text,
     is_feishu_doc_ref,
+    is_http_url,
 )
 from domain_keyword_radar.evaluator import (  # noqa: E402
     compute_gate_verdict,
@@ -143,7 +144,10 @@ class DomainRadarTests(unittest.TestCase):
     def test_feishu_doc_detection_and_heuristic_playbook(self) -> None:
         self.assertTrue(is_feishu_doc_ref("https://fjdynamics.feishu.cn/docx/UroPdm2vZoGY9DxvWvqcbhCnn9g"))
         self.assertFalse(is_feishu_doc_ref("domain_models/creative_portal_3d.json"))
-        plain = html_to_text("<title>Creative Portal</title><h2>Image to 3D</h2><p>Export GLB and USDZ with PBR.</p>")
+        self.assertTrue(is_http_url("https://www.example.com/products/3d-creation"))
+        self.assertFalse(is_http_url("https://fjdynamics.feishu.cn/docx/UroPdm2vZoGY9DxvWvqcbhCnn9g"))
+        plain = html_to_text("<script>var x=1;</script><title>Creative Portal</title><h2>Image to 3D</h2><p>Export GLB and USDZ with PBR.</p>")
+        self.assertNotIn("var x=1", plain)
         self.assertIn("Image to 3D", plain)
         pb = build_heuristic_playbook("Creative Portal 3D", plain, gl="us", hl="en")
         self.assertIn("core_ai_3d", pb["scenarios"])
