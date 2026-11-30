@@ -346,6 +346,8 @@ class DomainRadarTests(unittest.TestCase):
                     },
                     competitor_domains=["leica-geosystems.com"],
                     noise_domains=[],
+                    veto_titles=["laser distance measurer", "disto"],
+                    relevance_terms=["3d", "lidar", "scanner"],
                 )
                 self.assertEqual(state, "REJECTED")
                 self.assertEqual(comp_hits, [])

@@ -45,7 +45,7 @@ GEO_COUNTRY_MARKERS: dict[str, tuple[str, ...]] = {
 
 QUESTION_PREFIXES = ("what ", "how ", "why ", "can ", "is ", "are ", "which ", "when ", "where ")
 
-# Gate 1 hard-veto domains: retail hardware stores, consumer marketplaces, and mobile app stores
+# Gate 1 universal B2B boundary: consumer marketplaces and mobile app stores
 GATE1_REJECT_DOMAINS: frozenset[str] = frozenset(
     {
         "homedepot.com",
@@ -56,33 +56,6 @@ GATE1_REJECT_DOMAINS: frozenset[str] = frozenset(
         "apps.apple.com",
         "play.google.com",
     }
-)
-
-GATE1_OFF_CATEGORY_TITLES: tuple[str, ...] = (
-    "laser distance measurer",
-    "laser tape measure",
-    "tape measure",
-    "laser measure",
-    "disto",
-    "mileseey",
-    "3d printing",
-    "3d printer",
-)
-
-SCANNER_RELEVANCE_TERMS: tuple[str, ...] = (
-    "3d",
-    "lidar",
-    "slam",
-    "blk",
-    "scanner",
-    "scanning",
-    "floor plan",
-    "point cloud",
-    "reality capture",
-    "robot",
-    "scrubber",
-    "sweeper",
-    "autonomous",
 )
 
 
@@ -175,12 +148,16 @@ def evaluate_serp_payload(
     payload: dict[str, Any],
     competitor_domains: list[str],
     noise_domains: list[str],
+    veto_titles: list[str] | None = None,
+    relevance_terms: list[str] | None = None,
 ) -> tuple[str, list[str], list[str]]:
-    """Gate 1 SERP purity check: persist evidences and classify into HIGH_FIT, MEDIUM_FIT, DRIFT_RISK, or REJECTED."""
+    """Gate 1 SERP purity check driven dynamically by Layer 0/KS rules (zero product hardcoding)."""
     comp_hits: list[str] = []
     noise_hits: list[str] = []
     top3_noise = 0
     gate1_veto = False
+    active_veto_titles = [t.lower().strip() for t in (veto_titles or []) if t.strip()]
+    active_rel_terms = [t.lower().strip() for t in (relevance_terms or []) if t.strip()]
 
     for bucket_name, result_type in (("ads", "ad"), ("organic", "organic")):
         for idx, item in enumerate(payload.get(bucket_name, []), start=1):
@@ -196,14 +173,14 @@ def evaluate_serp_payload(
             # Check Gate 1 hard veto on Top 5 organic or any ad
             if result_type == "ad" or (isinstance(pos, int) and pos <= 5):
                 if domain_matches(host, list(GATE1_REJECT_DOMAINS)) or any(
-                    bad in combined_lower for bad in GATE1_OFF_CATEGORY_TITLES
+                    bad in combined_lower for bad in active_veto_titles
                 ):
                     gate1_veto = True
 
             matched_comp = domain_matches(host, competitor_domains)
-            # Multi-line OEMs (like Leica) must show category-relevant terms in title/snippet
-            if matched_comp and "leica" in matched_comp:
-                if not any(term in combined_lower for term in SCANNER_RELEVANCE_TERMS):
+            # Require SERP title/snippet to match the product's KS relevance_terms if configured
+            if matched_comp and active_rel_terms:
+                if not any(term in combined_lower for term in active_rel_terms):
                     matched_comp = ""
 
             matched_noise = domain_matches(host, noise_domains)
@@ -270,6 +247,8 @@ def run_expansion(
     include_terms: list[str] = pool.get_meta("include_terms", []) or []
     competitor_domains: list[str] = pool.get_meta("competitor_domains", []) or []
     noise_domains: list[str] = pool.get_meta("noise_domains", []) or []
+    veto_titles: list[str] = pool.get_meta("gate1_veto_titles", []) or []
+    relevance_terms: list[str] = pool.get_meta("competitor_relevance_terms", []) or []
     negative_rules = pool.list_negative_rules()
 
     api_calls = 0
@@ -402,6 +381,8 @@ def run_expansion(
                 payload=payload,
                 competitor_domains=competitor_domains,
                 noise_domains=noise_domains,
+                veto_titles=veto_titles,
+                relevance_terms=relevance_terms,
             )
             # Never promote informational questions or competitor-branded queries into generic HIGH_FIT
             comp_brand = matches_competitor_brand(query, competitor_domains)

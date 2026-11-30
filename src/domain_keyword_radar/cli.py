@@ -55,6 +55,8 @@ def cmd_init(args: argparse.Namespace) -> None:
         pool.set_meta("include_terms", cfg.get("include_terms", []))
         pool.set_meta("competitor_domains", cfg.get("competitor_domains", []))
         pool.set_meta("noise_domains", cfg.get("noise_domains", []))
+        pool.set_meta("gate1_veto_titles", cfg.get("gate1_veto_titles", []))
+        pool.set_meta("competitor_relevance_terms", cfg.get("competitor_relevance_terms", []))
         if "domain_architecture" in cfg:
             pool.set_meta("domain_architecture", cfg["domain_architecture"])
         if "target_markets" in cfg:
@@ -635,6 +637,8 @@ def _init_pool_from_playbook(db_path: str, cfg: dict[str, Any]) -> dict[str, Any
         pool.set_meta("include_terms", cfg.get("include_terms", []))
         pool.set_meta("competitor_domains", cfg.get("competitor_domains", []))
         pool.set_meta("noise_domains", cfg.get("noise_domains", []))
+        pool.set_meta("gate1_veto_titles", cfg.get("gate1_veto_titles", []))
+        pool.set_meta("competitor_relevance_terms", cfg.get("competitor_relevance_terms", []))
         if "domain_architecture" in cfg:
             pool.set_meta("domain_architecture", cfg["domain_architecture"])
         if "target_markets" in cfg:

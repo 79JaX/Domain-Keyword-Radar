@@ -192,6 +192,8 @@ def decompose_doc_with_llm(
         "Return ONLY valid JSON with keys: "
         "product_name, gl, hl, scenarios (JSON object mapping scenario_id -> list of 2-3 seed strings), "
         "include_terms (list), exclude_terms (list), competitor_domains (list), noise_domains (list), "
+        "gate1_veto_titles (list of 5-10 lowercase SERP title/snippet phrases that prove an off-category product, derived from what_it_is_not), "
+        "competitor_relevance_terms (list of 4-8 lowercase product-category terms that a multi-product competitor's SERP title/snippet must contain to count as a same-category match), "
         "target_markets (6-8 markets covering US, GB, DE, SG, CA, AU, FR, JP with localized 2-3 word seeds), "
         "domain_d (object with A_private_boundaries: {product_boundaries: list, what_it_is: str, "
         "what_it_is_not: list, terminology_map: dict}, knowledge_system: {core_device_terms: list, buyer_personas: list})."
