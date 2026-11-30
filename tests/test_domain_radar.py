@@ -88,7 +88,10 @@ class DomainRadarTests(unittest.TestCase):
                             ],
                         }
                     return {
-                        "organic": [{"position": 1, "link": "https://lovart.ai/tool", "title": "Lovart"}],
+                        "organic": [
+                            {"position": 1, "link": "https://lovart.ai/tool", "title": "Lovart"},
+                            {"position": 2, "link": "https://lovart.ai/other", "title": "Lovart 2"},
+                        ],
                         "relatedSearches": [{"query": "should not expand 3d"}],
                     }
 
@@ -293,6 +296,32 @@ class DomainRadarTests(unittest.TestCase):
                 self.assertEqual(d_out["version"], 1)
                 self.assertIn("warehouse cleaning robot", d_out["R_market_residuals"]["verified_winning_terms"])
                 self.assertIn("noisy drift term", d_out["R_market_residuals"]["drift_traps"])
+            finally:
+                pool.close()
+
+    def test_single_tail_noise_does_not_false_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "nd.db")
+            pool = DomainPool(db_path)
+            try:
+                pool.ensure_scenario("s1")
+                pool.start_run("r1", "us", "en")
+                kw_id, _ = pool.upsert_keyword("floor plan scanner", "s1", "seed", "r1")
+                snap_id = pool.save_raw_snapshot("r1", "floor plan scanner", "us", "en", {})
+                state, _, _ = evaluate_serp_payload(
+                    pool,
+                    snap_id,
+                    kw_id,
+                    {
+                        "organic": [
+                            {"position": 1, "link": "https://cubi.casa/scan"},
+                            {"position": 8, "link": "https://www.reddit.com/r/scanning"},
+                        ]
+                    },
+                    competitor_domains=[],
+                    noise_domains=["reddit.com"],
+                )
+                self.assertEqual(state, "MEDIUM_FIT")
             finally:
                 pool.close()
 

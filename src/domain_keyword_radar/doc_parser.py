@@ -184,6 +184,8 @@ def decompose_doc_with_llm(
         "R=market-measured residuals), combine D with your world knowledge to build a structured "
         "Knowledge System (KS) and output realistic 2-to-4-word non-brand buyer search seeds. "
         "NEVER use internal brand names in seeds. STRICTLY avoid 5+ word spec sentences. "
+        "Keep scenarios focused: output AT MOST 5-6 core scenarios with 2-3 seeds each (total <= 18 seeds) "
+        "so a single validation pass covers all seeds plus Autocomplete expansions. "
         "If prior D lists drift_traps or exclude_terms, avoid generating seeds that trigger them; "
         "if prior D lists verified_winning_terms, expand adjacent high-intent scenarios. "
         "Return ONLY valid JSON with keys: "
@@ -225,24 +227,33 @@ def decompose_doc_with_llm(
         },
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"LLM HTTP {exc.code} at {endpoint} (model={model}): {body}") from exc
-    msg = data["choices"][0]["message"]
-    content = (msg.get("content") or "").strip()
-    if not content:
-        raise RuntimeError(
-            f"LLM returned empty content (reasoning_len={len(msg.get('reasoning_content') or '')})"
-        )
-    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S)
-    start = content.find("{")
-    end = content.rfind("}")
-    if start != -1 and end > start:
-        content = content[start : end + 1]
-    return json.loads(content)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"LLM HTTP {exc.code} at {endpoint} (model={model}): {body}") from exc
+        msg = data["choices"][0]["message"]
+        content = (msg.get("content") or "").strip()
+        if not content:
+            if attempt == 0:
+                continue
+            raise RuntimeError(
+                f"LLM returned empty content (reasoning_len={len(msg.get('reasoning_content') or '')})"
+            )
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S)
+        start = content.find("{")
+        end = content.rfind("}")
+        if start != -1 and end > start:
+            content = content[start : end + 1]
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError:
+            if attempt == 0:
+                continue
+            raise
+    raise RuntimeError("LLM decomposition failed after 2 attempts")
 
 
 def build_heuristic_playbook(

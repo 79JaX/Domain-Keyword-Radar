@@ -139,24 +139,29 @@ def evaluate_serp_payload(
     """Persist SERP evidences and classify keyword into HIGH_FIT, MEDIUM_FIT, or DRIFT_RISK."""
     comp_hits: list[str] = []
     noise_hits: list[str] = []
+    top3_noise = 0
 
     for bucket_name, result_type in (("ads", "ad"), ("organic", "organic")):
         for idx, item in enumerate(payload.get(bucket_name, []), start=1):
             url = (item.get("link") or "").strip()
             if not url:
                 continue
+            pos = item.get("position", idx)
             host = extract_domain(url)
             matched_comp = domain_matches(host, competitor_domains)
             matched_noise = domain_matches(host, noise_domains)
             if matched_comp and matched_comp not in comp_hits:
                 comp_hits.append(matched_comp)
-            if matched_noise and matched_noise not in noise_hits:
-                noise_hits.append(matched_noise)
+            if matched_noise:
+                if matched_noise not in noise_hits:
+                    noise_hits.append(matched_noise)
+                if isinstance(pos, int) and pos <= 3:
+                    top3_noise += 1
             pool.add_serp_evidence(
                 snapshot_id=snapshot_id,
                 keyword_id=keyword_id,
                 result_type=result_type,
-                position=item.get("position", idx),
+                position=pos,
                 domain=host,
                 url=url,
                 title=(item.get("title") or "").strip(),
@@ -166,10 +171,11 @@ def evaluate_serp_payload(
             )
 
     pool.conn.commit()
-    if noise_hits and not comp_hits:
-        return "DRIFT_RISK", comp_hits, noise_hits
     if comp_hits:
         return "HIGH_FIT", comp_hits, noise_hits
+    # Only flag DRIFT_RISK when noise domains dominate (3+ noise domains or 2+ in top 3)
+    if len(noise_hits) >= 3 or top3_noise >= 2:
+        return "DRIFT_RISK", comp_hits, noise_hits
     return "MEDIUM_FIT", comp_hits, noise_hits
 
 
