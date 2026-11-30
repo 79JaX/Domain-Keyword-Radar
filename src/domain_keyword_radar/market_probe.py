@@ -78,9 +78,9 @@ def probe_markets(
 
     results: list[dict[str, Any]] = []
     for m in market_list:
-        gl = normalize_gl(m["gl"])
-        hl = m["hl"]
-        name = m["country_name"]
+        gl = normalize_gl(m.get("gl", "us"))
+        hl = m.get("hl", "en")
+        name = m.get("country_name") or m.get("country") or m.get("name") or gl.upper()
         seeds: list[str] = m.get("seeds", [])
         if not seeds:
             continue
