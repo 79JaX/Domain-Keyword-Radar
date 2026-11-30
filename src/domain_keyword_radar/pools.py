@@ -368,14 +368,16 @@ class DomainPool:
             raise KeyError(f"Keyword ID {keyword_id} not found")
         from_state = row["state"]
         now = utc_now_iso()
+        effective_rule_code = rule_code if to_state == "REJECTED" else ""
         self.conn.execute(
             """
             UPDATE keywords
-            SET state = ?, rule_code = COALESCE(NULLIF(?, ''), rule_code),
+            SET state = ?,
+                rule_code = CASE WHEN ? = 'REJECTED' THEN COALESCE(NULLIF(?, ''), rule_code) ELSE '' END,
                 last_snapshot_id = COALESCE(?, last_snapshot_id), updated_at = ?
             WHERE keyword_id = ?
             """,
-            (to_state, rule_code, snapshot_id, now, keyword_id),
+            (to_state, to_state, effective_rule_code, snapshot_id, now, keyword_id),
         )
         self.conn.execute(
             """
@@ -422,7 +424,7 @@ class DomainPool:
         )
 
     def fetch_frontier(self, limit: int = 100) -> list[dict[str, Any]]:
-        """Return DISCOVERED keywords prioritized by commercial-phrase shape (non-questions first)."""
+        """Return DISCOVERED keywords interleaved round-robin across scenarios."""
         rows = self.conn.execute(
             """
             SELECT keyword_id, keyword_display, scenario_id, source_type, gl, hl
@@ -434,9 +436,27 @@ class DomainPool:
                 keyword_id ASC
             LIMIT ?
             """,
-            (limit,),
+            (max(limit * 4, 200),),
         ).fetchall()
-        return [dict(r) for r in rows]
+        buckets: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            d = dict(r)
+            buckets.setdefault(d["scenario_id"], []).append(d)
+        interleaved: list[dict[str, Any]] = []
+        keys = list(buckets.keys())
+        idx = 0
+        while len(interleaved) < limit and keys:
+            next_keys: list[str] = []
+            for k in keys:
+                if idx < len(buckets[k]):
+                    interleaved.append(buckets[k][idx])
+                    if len(interleaved) >= limit:
+                        break
+                    if idx + 1 < len(buckets[k]):
+                        next_keys.append(k)
+            keys = next_keys
+            idx += 1
+        return interleaved
 
     def update_metrics_if_present(
         self, keyword: str, search_volume: int | None, cpc_micros: int | None

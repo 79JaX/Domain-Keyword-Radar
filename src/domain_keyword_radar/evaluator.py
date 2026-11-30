@@ -45,18 +45,25 @@ GEO_COUNTRY_MARKERS: dict[str, tuple[str, ...]] = {
 
 QUESTION_PREFIXES = ("what ", "how ", "why ", "can ", "is ", "are ", "which ", "when ", "where ")
 
-# Gate 1 universal B2B boundary: consumer marketplaces and mobile app stores
-GATE1_REJECT_DOMAINS: frozenset[str] = frozenset(
+# Gate 1 universal B2B boundary: hard-reject hardware retail & mobile app stores,
+# and conditional marketplace reject when no B2B competitors appear on the SERP.
+GATE1_HARD_REJECT_DOMAINS: frozenset[str] = frozenset(
     {
         "homedepot.com",
         "lowes.com",
-        "amazon.com",
-        "walmart.com",
-        "ebay.com",
         "apps.apple.com",
         "play.google.com",
     }
 )
+GATE1_MARKETPLACE_DOMAINS: frozenset[str] = frozenset(
+    {
+        "amazon.com",
+        "walmart.com",
+        "ebay.com",
+        "aliexpress.com",
+    }
+)
+GATE1_REJECT_DOMAINS: frozenset[str] = GATE1_HARD_REJECT_DOMAINS | GATE1_MARKETPLACE_DOMAINS
 
 
 def is_informational_question(text: str) -> bool:
@@ -141,6 +148,33 @@ def matches_include_terms(text: str, include_terms: list[str]) -> bool:
     return any(term.lower() in lower for term in include_terms)
 
 
+def _phrase_matches(phrase: str, title_lower: str, combined_lower: str) -> bool:
+    """Match exact phrase in title/snippet, or all phrase tokens within the focused title."""
+    p = phrase.strip().lower()
+    if not p:
+        return False
+    if p in combined_lower:
+        return True
+    tokens = [tok for tok in p.split() if len(tok) >= 2]
+    return len(tokens) >= 2 and all(tok in title_lower for tok in tokens)
+
+
+def _extract_ad_domain(item: dict[str, Any], fallback_host: str) -> str:
+    """Resolve real advertiser domain when Serper/SerpApi returns google.com tracking URLs."""
+    if fallback_host and fallback_host != "google.com":
+        return fallback_host
+    for key in ("displayed_link", "display_link", "tracking_link"):
+        raw = str(item.get(key) or "").strip()
+        if not raw:
+            continue
+        candidate = raw.split("/")[0].split()[0].lower()
+        if candidate.startswith("www."):
+            candidate = candidate[4:]
+        if "." in candidate and candidate != "google.com":
+            return candidate
+    return fallback_host
+
+
 def evaluate_serp_payload(
     pool: DomainPool,
     snapshot_id: int,
@@ -155,7 +189,8 @@ def evaluate_serp_payload(
     comp_hits: list[str] = []
     noise_hits: list[str] = []
     top3_noise = 0
-    gate1_veto = False
+    gate1_hard_veto = False
+    gate1_marketplace_veto = False
     active_veto_titles = [t.lower().strip() for t in (veto_titles or []) if t.strip()]
     active_rel_terms = [t.lower().strip() for t in (relevance_terms or []) if t.strip()]
 
@@ -166,21 +201,26 @@ def evaluate_serp_payload(
                 continue
             pos = item.get("position", idx)
             host = extract_domain(url)
+            if result_type == "ad":
+                host = _extract_ad_domain(item, host)
             title_text = (item.get("title") or "").strip()
             snippet_text = (item.get("description") or item.get("snippet") or "").strip()
-            combined_lower = f"{title_text} {snippet_text}".lower()
+            title_lower = title_text.lower()
+            combined_lower = f"{title_lower} {snippet_text.lower()}"
 
-            # Check Gate 1 hard veto on Top 5 organic or any ad
+            # Check Gate 1 hard veto & conditional marketplace veto on Top 5 organic or any ad
             if result_type == "ad" or (isinstance(pos, int) and pos <= 5):
-                if domain_matches(host, list(GATE1_REJECT_DOMAINS)) or any(
-                    bad in combined_lower for bad in active_veto_titles
+                if domain_matches(host, list(GATE1_HARD_REJECT_DOMAINS)) or any(
+                    _phrase_matches(bad, title_lower, combined_lower) for bad in active_veto_titles
                 ):
-                    gate1_veto = True
+                    gate1_hard_veto = True
+                elif domain_matches(host, list(GATE1_MARKETPLACE_DOMAINS)):
+                    gate1_marketplace_veto = True
 
             matched_comp = domain_matches(host, competitor_domains)
             # Require SERP title/snippet to match the product's KS relevance_terms if configured
             if matched_comp and active_rel_terms:
-                if not any(term in combined_lower for term in active_rel_terms):
+                if not any(_phrase_matches(term, title_lower, combined_lower) for term in active_rel_terms):
                     matched_comp = ""
 
             matched_noise = domain_matches(host, noise_domains)
@@ -205,7 +245,7 @@ def evaluate_serp_payload(
             )
 
     pool.conn.commit()
-    if gate1_veto:
+    if gate1_hard_veto or (gate1_marketplace_veto and not comp_hits):
         return "REJECTED", comp_hits, noise_hits
     if comp_hits:
         return "HIGH_FIT", comp_hits, noise_hits
@@ -498,7 +538,7 @@ def probe_ads_for_keywords(
             url = (ad.get("link") or "").strip()
             if not url:
                 continue
-            host = extract_domain(url)
+            host = _extract_ad_domain(ad, extract_domain(url))
             is_comp = bool(domain_matches(host, competitor_domains))
             is_noise = bool(domain_matches(host, noise_domains))
             pool.add_serp_evidence(

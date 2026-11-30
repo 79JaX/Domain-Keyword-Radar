@@ -63,6 +63,50 @@ DEFAULT_MARKETS: list[dict[str, Any]] = [
 ]
 
 
+DEFAULT_HL_BY_GL: dict[str, str] = {
+    "us": "en",
+    "gb": "en",
+    "uk": "en",
+    "ca": "en",
+    "au": "en",
+    "sg": "en",
+    "de": "de",
+    "fr": "fr",
+    "jp": "ja",
+    "es": "es",
+    "it": "it",
+    "nl": "nl",
+    "kr": "ko",
+}
+
+
+def _normalize_market_list(raw_markets: Any) -> list[dict[str, Any]]:
+    """Normalize target_markets from list[dict] or dict[gl, seeds|dict] into list[dict]."""
+    if isinstance(raw_markets, list):
+        out: list[dict[str, Any]] = []
+        for item in raw_markets:
+            if isinstance(item, dict):
+                out.append(item)
+            elif isinstance(item, str) and item.strip():
+                gl = normalize_gl(item)
+                out.append({"gl": gl, "hl": DEFAULT_HL_BY_GL.get(gl, "en"), "seeds": []})
+        return out
+    if isinstance(raw_markets, dict):
+        out = []
+        for k, v in raw_markets.items():
+            gl = normalize_gl(str(k))
+            hl = DEFAULT_HL_BY_GL.get(gl, "en")
+            if isinstance(v, list):
+                out.append({"gl": gl, "hl": hl, "country_name": gl.upper(), "seeds": v})
+            elif isinstance(v, dict):
+                entry = dict(v)
+                entry.setdefault("gl", gl)
+                entry.setdefault("hl", hl)
+                out.append(entry)
+        return out
+    return list(DEFAULT_MARKETS)
+
+
 def probe_markets(
     pool: DomainPool,
     api_key: str,
@@ -71,9 +115,12 @@ def probe_markets(
     autocomplete_fn: Callable[..., list[str]] = fetch_google_autocomplete,
 ) -> list[dict[str, Any]]:
     """Probe multiple countries with localized Autocomplete + 1 Serper SERP check each."""
-    market_list = markets or pool.get_meta("target_markets", None) or DEFAULT_MARKETS
+    raw_markets = markets or pool.get_meta("target_markets", None) or DEFAULT_MARKETS
+    market_list = _normalize_market_list(raw_markets)
     competitor_domains: list[str] = pool.get_meta("competitor_domains", []) or []
     noise_domains: list[str] = pool.get_meta("noise_domains", []) or []
+    veto_titles: list[str] = pool.get_meta("gate1_veto_titles", []) or []
+    relevance_terms: list[str] = pool.get_meta("competitor_relevance_terms", []) or []
     rules = pool.list_negative_rules()
 
     results: list[dict[str, Any]] = []
@@ -129,7 +176,7 @@ def probe_markets(
         primary_seed = seeds[0]
         payload = serper_fn(query=primary_seed, api_key=api_key, gl=gl, hl=hl)
         snap_id = pool.save_raw_snapshot(run_id, primary_seed, gl, hl, payload)
-        kw_id, _ = pool.upsert_keyword(
+        kw_id, is_new_kw = pool.upsert_keyword(
             keyword=primary_seed,
             scenario_id=f"market_{gl}",
             source_type="seed",
@@ -145,15 +192,22 @@ def probe_markets(
             payload=payload,
             competitor_domains=competitor_domains,
             noise_domains=noise_domains,
+            veto_titles=veto_titles,
+            relevance_terms=relevance_terms,
         )
-        pool.transition_keyword(
-            keyword_id=kw_id,
-            to_state=state,
-            run_id=run_id,
-            stage="market_probe_serp",
-            snapshot_id=snap_id,
-            evidence_ref=",".join(comp_hits or noise_hits),
-        )
+        cur_row = pool.conn.execute(
+            "SELECT state FROM keywords WHERE keyword_id = ?", (kw_id,)
+        ).fetchone()
+        if cur_row is None or cur_row["state"] != "REJECTED" or state == "REJECTED":
+            pool.transition_keyword(
+                keyword_id=kw_id,
+                to_state=state,
+                run_id=run_id,
+                stage="market_probe_serp",
+                snapshot_id=snap_id,
+                rule_code="GATE1_OFF_CATEGORY_SERP" if state == "REJECTED" else "",
+                evidence_ref=",".join(comp_hits or noise_hits),
+            )
 
         ads_count = len(payload.get("ads", []))
         comp_count = len(comp_hits)
