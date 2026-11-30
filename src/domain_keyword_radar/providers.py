@@ -86,23 +86,39 @@ def call_serper(
         raise RuntimeError(f"Network error for '{query}': {exc.reason}") from exc
 
 
+DEFAULT_AD_LOCATIONS = {
+    "us": "Austin, Texas, United States",
+    "gb": "London, England, United Kingdom",
+    "ca": "Toronto, Ontario, Canada",
+    "au": "Sydney, New South Wales, Australia",
+    "de": "Berlin, Germany",
+    "fr": "Paris, France",
+    "jp": "Tokyo, Japan",
+}
+
+
 def call_serpapi_google(
     query: str,
     api_key: str,
     gl: str = "us",
     hl: str = "en",
+    engine: str = "google_ads",
+    location: str = "",
     timeout: int = 25,
 ) -> dict[str, Any]:
-    """Call SerpApi Google Search endpoint to capture Sponsored Ads + organic SERP."""
-    params = urllib.parse.urlencode(
-        {
-            "engine": "google",
-            "q": query,
-            "gl": normalize_gl(gl),
-            "hl": hl,
-            "api_key": api_key.strip(),
-        }
-    )
+    """Call SerpApi Google Ads / Search endpoint to capture Sponsored Ads."""
+    norm_gl = normalize_gl(gl)
+    query_params: dict[str, str] = {
+        "engine": engine,
+        "q": query,
+        "gl": norm_gl,
+        "hl": hl,
+        "api_key": api_key.strip(),
+    }
+    loc = location.strip() or DEFAULT_AD_LOCATIONS.get(norm_gl, "")
+    if loc:
+        query_params["location"] = loc
+    params = urllib.parse.urlencode(query_params)
     req = urllib.request.Request(
         f"{SERPAPI_SEARCH_URL}?{params}",
         headers={"User-Agent": "DomainKeywordRadar/0.1"},
