@@ -189,8 +189,9 @@ def decompose_doc_with_llm(
         "If prior D lists drift_traps or exclude_terms, avoid generating seeds that trigger them; "
         "if prior D lists verified_winning_terms, expand adjacent high-intent scenarios. "
         "Return ONLY valid JSON with keys: "
-        "product_name, gl, hl, scenarios (dict of scenario_id -> list of 2-4 word seed queries), "
+        "product_name, gl, hl, scenarios (dict of scenario_id -> list of 2-3 seed queries), "
         "include_terms (list), exclude_terms (list), competitor_domains (list), noise_domains (list), "
+        "target_markets (list of 6-8 objects with {gl, hl, country_name, seeds: [2 localized 2-3 word queries], purchasing_power: float 0.75-1.0} covering US, GB, DE, SG, CA, AU, FR, JP), "
         "domain_d (object with A_private_boundaries: {product_boundaries: list}, "
         "knowledge_system: {core_device_terms: list, buyer_personas: list})."
     )

@@ -792,6 +792,21 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
             use_autocomplete=args.use_autocomplete,
             delay_sec=args.delay,
         )
+        market_summary = []
+        if not getattr(args, "skip_markets", False):
+            market_summary = probe_markets(pool=pool, api_key=api_key)
+
+        ads_summary: dict[str, Any] = {"skipped": "no SERPAPI_API_KEY"}
+        env_vars: dict[str, str] = {}
+        for candidate in (".env", "serpapi.env", args.env_file):
+            if candidate and os.path.exists(candidate):
+                env_vars.update(load_env_dict(candidate))
+        serpapi_key = (
+            os.environ.get("SERPAPI_API_KEY", "").strip()
+            or env_vars.get("SERPAPI_API_KEY", "").strip()
+        )
+        if serpapi_key and not getattr(args, "skip_ads", False):
+            ads_summary = probe_ads_for_keywords(pool=pool, serpapi_key=serpapi_key, limit=10)
     finally:
         pool.close()
 
@@ -802,6 +817,8 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
                 "doc_mode": mode,
                 "init": init_summary,
                 "expand": expand_summary,
+                "markets_probed": len(market_summary),
+                "ads_probe": ads_summary,
             },
             ensure_ascii=False,
             indent=2,
@@ -917,6 +934,8 @@ def build_parser() -> argparse.ArgumentParser:
             p_doc.add_argument("--rounds", type=int, default=2)
             p_doc.add_argument("--max-calls", type=int, default=25)
             p_doc.add_argument("--use-autocomplete", action="store_true")
+            p_doc.add_argument("--skip-markets", action="store_true")
+            p_doc.add_argument("--skip-ads", action="store_true")
             p_doc.add_argument("--delay", type=float, default=0.2)
         p_doc.set_defaults(func=fn)
 
