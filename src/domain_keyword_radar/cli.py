@@ -597,8 +597,17 @@ def _build_playbook_from_doc(args: argparse.Namespace) -> tuple[dict[str, Any], 
         or env_vars.get("LLM_API_KEY", "")
         or env_vars.get("DEEPSEEK_API_KEY", "")
     ).strip()
-    base_url = env_vars.get("LLM_BASE_URL", "") or env_vars.get("DEEPSEEK_BASE_URL", "") or args.llm_base_url
-    model = env_vars.get("LLM_MODEL", "") or env_vars.get("DEEPSEEK_MODEL", "") or args.llm_model
+    base_url = (
+        env_vars.get("LLM_BASE_URL", "")
+        or env_vars.get("DEEPSEEK_BASE_URL", "")
+        or env_vars.get("DEEPSEEK_API_BASE", "")
+        or args.llm_base_url
+    )
+    model = (
+        env_vars.get("LLM_MODEL", "")
+        or env_vars.get("DEEPSEEK_MODEL", "")
+        or ("deepseek-v4-flash-openai" if "fjbigmodel" in base_url and args.llm_model == "deepseek-chat" else args.llm_model)
+    )
     if llm_key:
         playbook = decompose_doc_with_llm(
             title=title,

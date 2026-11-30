@@ -140,7 +140,7 @@ def decompose_doc_with_llm(
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.2,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
         }
     ).encode("utf-8")
     endpoint = base_url.rstrip("/") + "/chat/completions"
@@ -153,8 +153,12 @@ def decompose_doc_with_llm(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"LLM HTTP {exc.code} at {endpoint} (model={model}): {body}") from exc
     content = data["choices"][0]["message"]["content"].strip()
     content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S)
     return json.loads(content)
