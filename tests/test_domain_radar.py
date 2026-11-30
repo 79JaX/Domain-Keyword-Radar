@@ -19,6 +19,7 @@ from domain_keyword_radar.doc_parser import (  # noqa: E402
 )
 from domain_keyword_radar.evaluator import (  # noqa: E402
     compute_gate_verdict,
+    compute_keyword_priority,
     evaluate_serp_payload,
     probe_ads_for_keywords,
     run_expansion,
@@ -225,6 +226,19 @@ class DomainRadarTests(unittest.TestCase):
                 self.assertIn("consumer_drift", content)
             finally:
                 pool.close()
+
+    def test_priority_tier_scoring(self) -> None:
+        tier_p0, s0 = compute_keyword_priority("hotel cleaning robot", "HIGH_FIT", "seed", ad_count=5, comp_count=2)
+        tier_p1, s1 = compute_keyword_priority("office cleaning robot", "HIGH_FIT", "seed", ad_count=0, comp_count=2)
+        tier_p2, s2 = compute_keyword_priority("commercial sweeper", "DISCOVERED", "autocomplete", ad_count=0, comp_count=0)
+        tier_drop, s3 = compute_keyword_priority("home roomba", "REJECTED", "autocomplete", ad_count=0, comp_count=0)
+        self.assertEqual(tier_p0, "P0")
+        self.assertEqual(tier_p1, "P1")
+        self.assertEqual(tier_p2, "P2")
+        self.assertEqual(tier_drop, "DROP")
+        self.assertGreater(s0, s1)
+        self.assertGreater(s1, s2)
+        self.assertGreater(s2, s3)
 
 
 if __name__ == "__main__":

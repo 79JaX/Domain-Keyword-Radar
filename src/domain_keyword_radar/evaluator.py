@@ -375,3 +375,28 @@ def probe_ads_for_keywords(
         "keywords_probed": api_calls,
         "ads_found": ads_found,
     }
+
+
+def compute_keyword_priority(
+    keyword: str,
+    state: str,
+    source_type: str,
+    ad_count: int,
+    comp_count: int,
+    search_volume: int | None = None,
+) -> tuple[str, int]:
+    """Compute actionable ad priority tier (P0/P1/P2/DROP) and numeric sort score."""
+    word_count = len(keyword.split())
+    if state in {"REJECTED", "DRIFT_RISK"} or (word_count > 5 and source_type == "seed"):
+        return "DROP", 0
+
+    vol_bonus = min(20, (search_volume or 0) // 50) if search_volume else 0
+    short_bonus = 10 if 2 <= word_count <= 4 else 0
+
+    if state == "HIGH_FIT" and word_count <= 4 and (ad_count >= 1 or (search_volume is not None and search_volume >= 100)):
+        return "P0", 300 + ad_count * 15 + comp_count * 10 + short_bonus + vol_bonus
+    if state == "HIGH_FIT" and word_count <= 4:
+        return "P1", 200 + comp_count * 10 + short_bonus + vol_bonus
+    if state in {"HIGH_FIT", "MEDIUM_FIT", "DISCOVERED"}:
+        return "P2", 100 + comp_count * 5 + short_bonus + vol_bonus
+    return "DROP", 0

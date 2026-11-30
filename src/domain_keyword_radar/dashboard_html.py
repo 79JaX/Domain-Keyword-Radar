@@ -6,6 +6,7 @@ import html
 from collections import Counter, defaultdict
 from typing import Any
 
+from .evaluator import compute_keyword_priority
 from .pools import DomainPool
 
 
@@ -131,8 +132,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         for c in competitors[:12]
     )
 
-    # 3. Keyword & Evidence Rows (explicitly separating Ads vs Organic + Round depth)
-    kw_table_rows = []
+    # 3. Keyword & Evidence Rows (ranked by P0 -> P1 -> P2 -> DROP, separating Ads vs Organic)
+    enriched_rows = []
     ad_total_hits = 0
     organic_total_hits = 0
     expansion_tree: dict[str, list[str]] = defaultdict(list)
@@ -148,9 +149,25 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         evs = evidences_by_kw.get(kw_id, [])
         ad_evs = [e for e in evs if e["result_type"] == "ad"]
         org_evs = [e for e in evs if e["result_type"] != "ad"][:3]
+        comp_cnt = len({e["domain"] for e in evs if e["is_competitor"] and e["domain"]})
         ad_total_hits += len(ad_evs)
         organic_total_hits += len(org_evs)
 
+        prio, prio_score = compute_keyword_priority(
+            keyword=k["keyword_display"],
+            state=k["state"],
+            source_type=k["source_type"],
+            ad_count=len(ad_evs),
+            comp_count=comp_cnt,
+            search_volume=k["search_volume"],
+        )
+        enriched_rows.append((prio_score, prio, round_num, k, ad_evs, org_evs))
+
+    enriched_rows.sort(key=lambda item: item[0], reverse=True)
+    prio_counts = Counter(item[1] for item in enriched_rows)
+
+    kw_table_rows = []
+    for _score, prio, round_num, k, ad_evs, org_evs in enriched_rows:
         ad_html = (
             "".join(
                 f"<div class='ev-link'><span class='badge ad'>广告 #{e.get('position') or '-'}</span> "
@@ -178,7 +195,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         has_ad_flag = "1" if ad_evs else "0"
         kw_table_rows.append(
             f"<tr data-state='{_esc(k['state'])}' data-gl='{_esc(k['gl'].upper())}' "
-            f"data-round='{round_num}' data-has-ad='{has_ad_flag}'>"
+            f"data-round='{round_num}' data-has-ad='{has_ad_flag}' data-prio='{_esc(prio)}'>"
+            f"<td><span class='prio prio-{_esc(prio)}'>{_esc(prio)}</span></td>"
             f"<td><strong>{_esc(k['keyword_display'])}</strong></td>"
             f"<td><span class='pill'>R{round_num}</span> <span class='pill'>{_esc(k['gl'].upper())}</span></td>"
             f"<td><span class='state state-{_esc(k['state'])}'>{_esc(k['state'])}</span>{rule_html}</td>"
@@ -326,6 +344,11 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .state-DISCOVERED {{ background:#f1f5f9; color:#475569; }}
   .state-DRIFT_RISK {{ background:#fef3c7; color:#b45309; }}
   .state-REJECTED {{ background:#fee2e2; color:#b91c1c; }}
+  .prio {{ display:inline-block; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:800; }}
+  .prio-P0 {{ background:#4f46e5; color:#ffffff; }}
+  .prio-P1 {{ background:#0ea5e9; color:#ffffff; }}
+  .prio-P2 {{ background:#e2e8f0; color:#334155; }}
+  .prio-DROP {{ background:#fee2e2; color:#b91c1c; }}
   .filters {{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }}
   input,select {{ background:#fff; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:13px; }}
   textarea {{ width:100%; min-height:95px; border:1px solid var(--border); border-radius:8px; padding:10px; font-family:monospace; font-size:12px; background:#f8fafc; }}
@@ -401,10 +424,17 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   </section>
 
   <section id="tab-kw" class="panel card">
-    <h2>全量关键词池：层级扩词 × 广告位 × 实际自然检索结果</h2>
-    <p class="muted">本库累计记录：广告位结果 <b>{ad_total_hits}</b> 条 · 自然检索结果 <b>{organic_total_hits}</b> 条（注：Serper 标准接口对部分长尾词可能不返回广告位，显示为“无广告 / 未返回”）。</p>
+    <h2>全量关键词池：投放优先级 × 广告位 × 实际自然检索结果</h2>
+    <p class="muted">优先级分布：<b>P0 主投 {prio_counts.get('P0', 0)}</b> · <b>P1 蓝海测试 {prio_counts.get('P1', 0)}</b> · <b>P2 备选 {prio_counts.get('P2', 0)}</b> · <b>DROP 淘汰 {prio_counts.get('DROP', 0)}</b> ｜ 广告位结果 <b>{ad_total_hits}</b> 条 · 自然检索结果 <b>{organic_total_hits}</b> 条</p>
     <div class="filters">
       <input id="qFilter" placeholder="搜索关键词 / 竞品域名..." oninput="filterRows()">
+      <select id="pFilter" onchange="filterRows()">
+        <option value="">全部优先级</option>
+        <option value="P0">P0 · 立刻主投</option>
+        <option value="P1">P1 · 蓝海测试</option>
+        <option value="P2">P2 · 备选拓展</option>
+        <option value="DROP">DROP · 淘汰/否定</option>
+      </select>
       <select id="gFilter" onchange="filterRows()"><option value="">全部国家</option>{gl_options}</select>
       <select id="rFilter" onchange="filterRows()">
         <option value="">全部层级</option>
@@ -427,7 +457,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       </select>
     </div>
     <table id="kwTable">
-      <thead><tr><th>关键词</th><th>层级 / 国家</th><th>状态</th><th>赞助商广告 (Ads)</th><th>实际自然检索 (Organic &amp; 来源)</th><th>月搜索量 / CPC</th></tr></thead>
+      <thead><tr><th>优先级</th><th>关键词</th><th>层级 / 国家</th><th>状态</th><th>赞助商广告 (Ads)</th><th>实际自然检索 (Organic &amp; 来源)</th><th>月搜索量 / CPC</th></tr></thead>
       <tbody>{''.join(kw_table_rows)}</tbody>
     </table>
   </section>
@@ -473,17 +503,19 @@ function showTab(id, btn) {{
 }}
 function filterRows() {{
   const q = document.getElementById('qFilter').value.toLowerCase();
+  const p = document.getElementById('pFilter').value;
   const g = document.getElementById('gFilter').value;
   const r = document.getElementById('rFilter').value;
   const ad = document.getElementById('adFilter').value;
   const s = document.getElementById('sFilter').value;
   document.querySelectorAll('#kwTable tbody tr').forEach(tr => {{
     const text = tr.innerText.toLowerCase();
+    const pr = tr.getAttribute('data-prio');
     const gl = tr.getAttribute('data-gl');
     const rd = tr.getAttribute('data-round');
     const hasAd = tr.getAttribute('data-has-ad');
     const st = tr.getAttribute('data-state');
-    tr.style.display = ((!q || text.includes(q)) && (!g || gl === g) && (!r || rd === r) && (!ad || hasAd === ad) && (!s || st === s)) ? '' : 'none';
+    tr.style.display = ((!q || text.includes(q)) && (!p || pr === p) && (!g || gl === g) && (!r || rd === r) && (!ad || hasAd === ad) && (!s || st === s)) ? '' : 'none';
   }});
 }}
 function copyText(btn) {{
