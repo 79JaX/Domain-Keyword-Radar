@@ -41,7 +41,10 @@ def _build_ad_recommendations(
         lower = text.lower()
         if any(tok in lower for tok in soft_c_noise):
             continue
-        match_type = "[Exact]" if kw["state"] == "HIGH_FIT" and len(text.split()) <= 5 else '"Phrase"'
+        word_count = len(text.split())
+        if word_count > 5 and kw["source_type"] == "seed":
+            continue
+        match_type = "[Exact]" if kw["state"] == "HIGH_FIT" and word_count <= 4 else '"Phrase"'
         ad_groups[(kw["gl"].upper(), kw["scenario_id"])].append(
             {
                 "keyword": text,

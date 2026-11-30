@@ -176,8 +176,9 @@ def decompose_doc_with_llm(
     system_prompt = (
         "You are a Product Domain Modeling & Search Intent Architect. "
         "Given a product document, extract a strict JSON playbook for real Google search discovery. "
-        "NEVER use internal brand names in seed keywords. Translate features into non-brand, "
-        "high-intent buyer search queries in the target language. Return ONLY valid JSON with keys: "
+        "NEVER use internal brand names in seed keywords. Translate features into concise, natural "
+        "2-to-4-word buyer search queries (STRICTLY avoid 5+ word textbook/spec sentences; let "
+        "Google Autocomplete expand longer tails). Return ONLY valid JSON with keys: "
         "product_name, gl, hl, scenarios (dict of scenario_id -> list of 2-4 seed queries), "
         "include_terms (list), exclude_terms (list of noise boundaries), "
         "competitor_domains (list), noise_domains (list)."
