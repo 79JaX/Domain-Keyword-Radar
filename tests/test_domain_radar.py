@@ -268,6 +268,15 @@ class DomainRadarTests(unittest.TestCase):
         self.assertTrue(any(p == "china" for p, _, _ in BUILTIN_AD_SAFETY_RULES))
         tier_q, _ = compute_keyword_priority("What is a floor scrubber?", "HIGH_FIT", "peopleAlsoAsk", 0, 1)
         self.assertEqual(tier_q, "DROP")
+        tier_cb, _ = compute_keyword_priority(
+            "tennant autonomous floor scrubber",
+            "MEDIUM_FIT",
+            "relatedSearches",
+            0,
+            1,
+            competitor_domains=["tennantco.com"],
+        )
+        self.assertEqual(tier_cb, "DROP")
 
 
 if __name__ == "__main__":

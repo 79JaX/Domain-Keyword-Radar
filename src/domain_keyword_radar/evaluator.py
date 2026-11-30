@@ -503,7 +503,7 @@ def compute_keyword_priority(
         return "DROP", 0
 
     if competitor_domains and matches_competitor_brand(keyword, competitor_domains):
-        return "P2", 90
+        return "DROP", 0
 
     vol_bonus = min(20, (search_volume or 0) // 50) if search_volume else 0
     short_bonus = 10 if 2 <= word_count <= 4 else 0

@@ -6,7 +6,7 @@ import html
 from collections import Counter, defaultdict
 from typing import Any
 
-from .evaluator import compute_keyword_priority, matches_competitor_brand
+from .evaluator import compute_keyword_priority, extract_competitor_stems, matches_competitor_brand
 from .pools import DomainPool
 
 
@@ -87,9 +87,10 @@ def _build_ad_recommendations(
         if foreign_geo:
             continue
 
-        comp_brand = matches_competitor_brand(text, competitor_domains or [])
-        scenario_bucket = "competitor_brands" if comp_brand else kw["scenario_id"]
-        group_key = (kw["gl"].upper(), scenario_bucket)
+        if matches_competitor_brand(text, competitor_domains or []):
+            continue
+
+        group_key = (kw["gl"].upper(), kw["scenario_id"])
         variant_key = _close_variant_key(text)
         if variant_key in seen_variants[group_key]:
             continue
@@ -109,6 +110,9 @@ def _build_ad_recommendations(
     for extra in ("free", "no sign up", "reddit", "crack", "tutorial", "kostenlos", "無料"):
         if extra not in negatives:
             negatives.append(extra)
+    for stem in extract_competitor_stems(competitor_domains or []):
+        if stem not in negatives:
+            negatives.append(stem)
     return dict(ad_groups), negatives
 
 
