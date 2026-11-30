@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import urllib.error
 import urllib.request
@@ -58,18 +59,30 @@ def is_http_url(source: str) -> bool:
 
 def fetch_web_page(url: str, timeout: int = 20) -> tuple[str, str]:
     """Fetch a public product intro/landing page and extract title + clean text."""
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
+    )
     req = urllib.request.Request(
         url.strip(),
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
-            ),
-            "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
-        },
+        headers={"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw_html = resp.read().decode("utf-8", errors="replace")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_html = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, ssl.SSLCertVerificationError) and shutil.which("curl"):
+            proc = subprocess.run(
+                ["curl", "-sSL", "--max-time", str(timeout), "-A", ua, url.strip()],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=True,
+            )
+            raw_html = proc.stdout
+        else:
+            raise
     title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, flags=re.I | re.S)
     title = html.unescape(title_match.group(1)).strip() if title_match else url.strip()
     meta_match = re.search(
