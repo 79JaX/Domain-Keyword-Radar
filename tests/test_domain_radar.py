@@ -325,6 +325,33 @@ class DomainRadarTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_gate1_retail_and_disto_veto(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "g1.db")
+            pool = DomainPool(db_path)
+            try:
+                pool.ensure_scenario("s1")
+                pool.start_run("r1", "us", "en")
+                kw_id, _ = pool.upsert_keyword("laser room measure", "s1", "seed", "r1")
+                snap_id = pool.save_raw_snapshot("r1", "laser room measure", "us", "en", {})
+                state, comp_hits, _ = evaluate_serp_payload(
+                    pool,
+                    snap_id,
+                    kw_id,
+                    {
+                        "organic": [
+                            {"position": 1, "link": "https://www.homedepot.com/b/Laser-Distance-Measurer"},
+                            {"position": 4, "link": "https://shop.leica-geosystems.com/disto-d2"},
+                        ]
+                    },
+                    competitor_domains=["leica-geosystems.com"],
+                    noise_domains=[],
+                )
+                self.assertEqual(state, "REJECTED")
+                self.assertEqual(comp_hits, [])
+            finally:
+                pool.close()
+
 
 if __name__ == "__main__":
     unittest.main()

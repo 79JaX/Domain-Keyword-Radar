@@ -749,6 +749,8 @@ def _build_playbook_from_doc(args: argparse.Namespace) -> tuple[dict[str, Any], 
             os.makedirs(parent, exist_ok=True)
         with open(args.out_config, "w", encoding="utf-8") as f:
             json.dump(playbook, f, ensure_ascii=False, indent=2)
+    if getattr(args, "product_name", "").strip():
+        playbook["product_name"] = args.product_name.strip()
     return playbook, mode
 
 
@@ -920,6 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         p_doc = sub.add_parser(name, help=help_text)
         p_doc.add_argument("--doc", required=True, help="Feishu docx URL/token or local .md/.txt/.docx path")
+        p_doc.add_argument("--product-name", default="", help="Canonical product name override (e.g. 'FJD Trion C1')")
         p_doc.add_argument("--gl", default="us")
         p_doc.add_argument("--hl", default="en")
         p_doc.add_argument("--out-config", default="", help="Optional path to save generated Playbook JSON")

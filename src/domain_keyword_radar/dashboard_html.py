@@ -352,6 +352,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     d_a = domain_d.get("A_private_boundaries", {})
     d_r = domain_d.get("R_market_residuals", {})
     d_bounds = ", ".join(d_a.get("product_boundaries", [])) or "从文档与否词池自动沉淀"
+    d_what_is = d_a.get("what_it_is", "") or arch.get("positioning", product_name)
+    d_what_not = ", ".join(d_a.get("what_it_is_not", [])) or "暂无"
     d_win = ", ".join(d_r.get("verified_winning_terms", [])[:8]) or ", ".join(high_fit_residuals) or "暂无"
     d_traps = ", ".join(d_r.get("drift_traps", [])[:6]) or ", ".join(drift_residuals) or "暂无"
     ks_devices = ", ".join(ks_meta.get("core_device_terms", [])) or "由产品页 + D 自动生成"
@@ -490,8 +492,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       <p class="muted"><strong>工作流：</strong>只有大模型未知的 <code>D (A ∪ R)</code> 才会注入先验，生成完整知识体系 <code>KS</code> 并产出种子去 Google 实测；实测残差再自动反哺优化 <code>D</code>。</p>
       <div class="grid-3">
         <div class="arch-item">
-          <div class="arch-title">1. 领域模型 D · 私有边界 (A)</div>
-          <div class="muted">• <strong>产品边界</strong>：{_esc(d_bounds)}<br>• <strong>否定规则</strong>：{len(rules)} 条（拦截 {state_counts.get('REJECTED', 0)} 词）<br>• <strong>真竞品锚点</strong>：<code>{_esc(comp_list_str)}</code></div>
+          <div class="arch-title">1. Layer 0 · 知识底座与排异边界 (A)</div>
+          <div class="muted">• <strong>本体定义</strong>：{_esc(d_what_is)}<br>• <strong>排异边界 (What it is NOT)</strong>：{_esc(d_what_not)}<br>• <strong>否定规则</strong>：{len(rules)} 条（拦截 {state_counts.get('REJECTED', 0)} 词）<br>• <strong>真竞品锚点</strong>：<code>{_esc(comp_list_str)}</code></div>
         </div>
         <div class="arch-item">
           <div class="arch-title">2. 领域模型 D · 实测残差 (R)</div>
@@ -565,6 +567,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   <section id="tab-ads" class="panel">
     <div class="card">
       <h2>按国家 × 场景拆分的 Ad Group 推荐词包</h2>
+      <p class="muted"><strong>Gate 2 商业数据门禁：</strong>{ '已接入真实搜索量与 CPC，可直接按组投放。' if has_volume_data else '当前词包尚未接入 Keyword Planner 搜索量（Volume=UNKNOWN），请先将下方词包粘进 Google Ads 规划师查量并通过 <code>ingest-csv</code> 过 Gate 2 后再正式放量。' }</p>
       <div class="grid-2">{''.join(ad_group_cards) or '<p class="muted">暂无推荐词包。</p>'}</div>
     </div>
     <div class="card">

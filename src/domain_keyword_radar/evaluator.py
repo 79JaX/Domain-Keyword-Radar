@@ -45,6 +45,46 @@ GEO_COUNTRY_MARKERS: dict[str, tuple[str, ...]] = {
 
 QUESTION_PREFIXES = ("what ", "how ", "why ", "can ", "is ", "are ", "which ", "when ", "where ")
 
+# Gate 1 hard-veto domains: retail hardware stores, consumer marketplaces, and mobile app stores
+GATE1_REJECT_DOMAINS: frozenset[str] = frozenset(
+    {
+        "homedepot.com",
+        "lowes.com",
+        "amazon.com",
+        "walmart.com",
+        "ebay.com",
+        "apps.apple.com",
+        "play.google.com",
+    }
+)
+
+GATE1_OFF_CATEGORY_TITLES: tuple[str, ...] = (
+    "laser distance measurer",
+    "laser tape measure",
+    "tape measure",
+    "laser measure",
+    "disto",
+    "mileseey",
+    "3d printing",
+    "3d printer",
+)
+
+SCANNER_RELEVANCE_TERMS: tuple[str, ...] = (
+    "3d",
+    "lidar",
+    "slam",
+    "blk",
+    "scanner",
+    "scanning",
+    "floor plan",
+    "point cloud",
+    "reality capture",
+    "robot",
+    "scrubber",
+    "sweeper",
+    "autonomous",
+)
+
 
 def is_informational_question(text: str) -> bool:
     """Return True for informational questions unsuitable for direct commercial ad groups."""
@@ -136,10 +176,11 @@ def evaluate_serp_payload(
     competitor_domains: list[str],
     noise_domains: list[str],
 ) -> tuple[str, list[str], list[str]]:
-    """Persist SERP evidences and classify keyword into HIGH_FIT, MEDIUM_FIT, or DRIFT_RISK."""
+    """Gate 1 SERP purity check: persist evidences and classify into HIGH_FIT, MEDIUM_FIT, DRIFT_RISK, or REJECTED."""
     comp_hits: list[str] = []
     noise_hits: list[str] = []
     top3_noise = 0
+    gate1_veto = False
 
     for bucket_name, result_type in (("ads", "ad"), ("organic", "organic")):
         for idx, item in enumerate(payload.get(bucket_name, []), start=1):
@@ -148,7 +189,23 @@ def evaluate_serp_payload(
                 continue
             pos = item.get("position", idx)
             host = extract_domain(url)
+            title_text = (item.get("title") or "").strip()
+            snippet_text = (item.get("description") or item.get("snippet") or "").strip()
+            combined_lower = f"{title_text} {snippet_text}".lower()
+
+            # Check Gate 1 hard veto on Top 5 organic or any ad
+            if result_type == "ad" or (isinstance(pos, int) and pos <= 5):
+                if domain_matches(host, list(GATE1_REJECT_DOMAINS)) or any(
+                    bad in combined_lower for bad in GATE1_OFF_CATEGORY_TITLES
+                ):
+                    gate1_veto = True
+
             matched_comp = domain_matches(host, competitor_domains)
+            # Multi-line OEMs (like Leica) must show category-relevant terms in title/snippet
+            if matched_comp and "leica" in matched_comp:
+                if not any(term in combined_lower for term in SCANNER_RELEVANCE_TERMS):
+                    matched_comp = ""
+
             matched_noise = domain_matches(host, noise_domains)
             if matched_comp and matched_comp not in comp_hits:
                 comp_hits.append(matched_comp)
@@ -164,16 +221,17 @@ def evaluate_serp_payload(
                 position=pos,
                 domain=host,
                 url=url,
-                title=(item.get("title") or "").strip(),
-                snippet=(item.get("description") or item.get("snippet") or "").strip(),
+                title=title_text,
+                snippet=snippet_text,
                 is_competitor=bool(matched_comp),
                 is_noise=bool(matched_noise),
             )
 
     pool.conn.commit()
+    if gate1_veto:
+        return "REJECTED", comp_hits, noise_hits
     if comp_hits:
         return "HIGH_FIT", comp_hits, noise_hits
-    # Only flag DRIFT_RISK when noise domains dominate (3+ noise domains or 2+ in top 3)
     if len(noise_hits) >= 3 or top3_noise >= 2:
         return "DRIFT_RISK", comp_hits, noise_hits
     return "MEDIUM_FIT", comp_hits, noise_hits
@@ -354,12 +412,16 @@ def run_expansion(
             elif state == "HIGH_FIT" and comp_brand:
                 state = "MEDIUM_FIT"
                 rule_tag = f"COMP_BRAND:{comp_brand}"
+            elif state == "REJECTED":
+                rule_tag = "GATE1_OFF_CATEGORY_SERP"
 
             verified_count += 1
             if state == "HIGH_FIT":
                 high_fit_count += 1
             elif state == "DRIFT_RISK":
                 drift_count += 1
+            elif state == "REJECTED":
+                rejected_count += 1
 
             pool.transition_keyword(
                 keyword_id=kw_id,
@@ -372,8 +434,8 @@ def run_expansion(
                 note=f"competitors={len(comp_hits)}, noise={len(noise_hits)}",
             )
 
-            # Never expand children of a DRIFT_RISK parent
-            if state == "DRIFT_RISK":
+            # Never expand children of a DRIFT_RISK or REJECTED parent
+            if state in {"DRIFT_RISK", "REJECTED"}:
                 continue
 
             if use_autocomplete:
