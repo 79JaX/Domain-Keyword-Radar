@@ -6,6 +6,8 @@ import argparse
 import csv
 import json
 import os
+import shutil
+import subprocess
 import uuid
 from collections import Counter
 from typing import Any
@@ -220,10 +222,42 @@ def cmd_ingest_csv(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def _find_rust_binary() -> str | None:
+    """Locate compiled domain-radar-core binary if present."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    candidates = [
+        os.path.join(root, "rust-core", "target", "release", "domain-radar-core.exe"),
+        os.path.join(root, "rust-core", "target", "release", "domain-radar-core"),
+        shutil.which("domain-radar-core") or "",
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
 def cmd_add_rule(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
         pool.add_negative_rule(args.pattern, args.code, args.reason)
+    finally:
+        pool.close()
+
+    rust_bin = _find_rust_binary()
+    if rust_bin:
+        proc = subprocess.run(
+            [rust_bin, "recompute-rules", "--db", args.db],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.returncode == 0:
+            print(proc.stdout.strip())
+            return
+
+    pool = DomainPool(args.db)
+    try:
         rules = [{"pattern": args.pattern.strip().lower(), "rule_code": args.code}]
         run_id = f"rule-{uuid.uuid4().hex[:8]}"
         retro_rejected = 0
@@ -243,6 +277,7 @@ def cmd_add_rule(args: argparse.Namespace) -> None:
         print(
             json.dumps(
                 {
+                    "engine": "python-fallback",
                     "pattern": args.pattern,
                     "rule_code": args.code,
                     "retroactively_rejected": retro_rejected,
@@ -253,6 +288,56 @@ def cmd_add_rule(args: argparse.Namespace) -> None:
         )
     finally:
         pool.close()
+
+
+def cmd_audit_evidence(args: argparse.Namespace) -> None:
+    rust_bin = _find_rust_binary()
+    if rust_bin:
+        proc = subprocess.run(
+            [rust_bin, "audit-evidence", "--db", args.db],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.returncode == 0:
+            print(proc.stdout.strip())
+            return
+
+    pool = DomainPool(args.db)
+    try:
+        kws = pool.list_keywords()
+        with_ev = sum(
+            1
+            for k in kws
+            if k["source_type"] == "seed"
+            or str(k["source_type"]).startswith("csv_")
+            or bool(k["parent_keyword"])
+            or k["last_snapshot_id"] is not None
+        )
+        print(
+            json.dumps(
+                {
+                    "engine": "python-fallback",
+                    "total_keywords": len(kws),
+                    "with_evidence": with_ev,
+                    "orphan_keywords": len(kws) - with_ev,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    finally:
+        pool.close()
+
+
+def cmd_serve(args: argparse.Namespace) -> None:
+    rust_bin = _find_rust_binary()
+    if not rust_bin:
+        raise SystemExit(
+            "Rust binary not built yet. Run: cd rust-core && cargo build --release"
+        )
+    subprocess.run([rust_bin, "serve", "--db", args.db, "--port", str(args.port)], check=True)
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -572,6 +657,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_led = sub.add_parser("ledger", help="Print iteration run ledger")
     p_led.add_argument("--db", required=True)
     p_led.set_defaults(func=cmd_ledger)
+
+    p_aud = sub.add_parser("audit-evidence", help="Verify every keyword has traceable evidence")
+    p_aud.add_argument("--db", required=True)
+    p_aud.set_defaults(func=cmd_audit_evidence)
+
+    p_srv = sub.add_parser("serve", help="Start local Rust HTTP dashboard")
+    p_srv.add_argument("--db", required=True)
+    p_srv.add_argument("--port", type=int, default=8765)
+    p_srv.set_defaults(func=cmd_serve)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),
