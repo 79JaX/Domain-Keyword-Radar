@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS raw_serp_snapshots (
 
 CREATE TABLE IF NOT EXISTS keywords (
     keyword_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    keyword_norm TEXT NOT NULL UNIQUE,
+    keyword_norm TEXT NOT NULL,
     keyword_display TEXT NOT NULL,
     scenario_id TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('DISCOVERED', 'HIGH_FIT', 'MEDIUM_FIT', 'DRIFT_RISK', 'REJECTED')),
@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS keywords (
     last_snapshot_id INTEGER DEFAULT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    UNIQUE (keyword_norm, gl),
     FOREIGN KEY (scenario_id) REFERENCES scenarios(scenario_id)
 );
 
@@ -308,7 +309,7 @@ class DomainPool:
             raise ValueError(f"Invalid state: {initial_state}")
         norm = normalize_keyword(keyword)
         existing = self.conn.execute(
-            "SELECT keyword_id FROM keywords WHERE keyword_norm = ?", (norm,)
+            "SELECT keyword_id FROM keywords WHERE keyword_norm = ? AND gl = ?", (norm, gl)
         ).fetchone()
         if existing:
             return int(existing["keyword_id"]), False
@@ -465,23 +466,18 @@ class DomainPool:
     ) -> bool:
         """Update volume/CPC without coercing UNKNOWN (None) to 0."""
         norm = normalize_keyword(keyword)
-        row = self.conn.execute(
-            "SELECT keyword_id FROM keywords WHERE keyword_norm = ?", (norm,)
-        ).fetchone()
-        if not row:
-            return False
-        self.conn.execute(
+        cur = self.conn.execute(
             """
             UPDATE keywords
             SET search_volume = COALESCE(?, search_volume),
                 cpc_micros = COALESCE(?, cpc_micros),
                 updated_at = ?
-            WHERE keyword_id = ?
+            WHERE keyword_norm = ?
             """,
-            (search_volume, cpc_micros, utc_now_iso(), row["keyword_id"]),
+            (search_volume, cpc_micros, utc_now_iso(), norm),
         )
         self.conn.commit()
-        return True
+        return cur.rowcount > 0
 
     def list_keywords(self, state: str | None = None) -> list[dict[str, Any]]:
         if state:

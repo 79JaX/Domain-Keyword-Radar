@@ -75,6 +75,13 @@ GATE1_MARKETPLACE_DOMAINS: frozenset[str] = frozenset(
     }
 )
 GATE1_REJECT_DOMAINS: frozenset[str] = GATE1_HARD_REJECT_DOMAINS | GATE1_MARKETPLACE_DOMAINS
+COMMUNITY_INFO_DOMAINS: frozenset[str] = frozenset(
+    {
+        "reddit.com",
+        "youtube.com",
+        "quora.com",
+    }
+)
 
 
 def is_informational_question(text: str) -> bool:
@@ -226,10 +233,18 @@ def evaluate_serp_payload(
             title_lower = title_text.lower()
             combined_lower = f"{title_lower} {snippet_text.lower()}"
 
+            matched_comp = domain_matches(host, competitor_domains)
+            # Require SERP title/snippet to match the product's KS relevance_terms if configured
+            if matched_comp and active_rel_terms:
+                if not any(_phrase_matches(term, title_lower, combined_lower) for term in active_rel_terms):
+                    matched_comp = ""
+
             # Check Gate 1 hard veto & conditional marketplace veto on Top 5 organic or any ad
+            # Note: veto_titles check title_lower (not snippet comparison copy) when not a verified competitor
             if result_type == "ad" or (isinstance(pos, int) and pos <= 5):
-                if domain_matches(host, list(GATE1_HARD_REJECT_DOMAINS)) or any(
-                    _phrase_matches(bad, title_lower, combined_lower) for bad in active_veto_titles
+                if domain_matches(host, list(GATE1_HARD_REJECT_DOMAINS)) or (
+                    not matched_comp
+                    and any(_phrase_matches(bad, title_lower, title_lower) for bad in active_veto_titles)
                 ):
                     gate1_hard_veto = True
                 elif domain_matches(host, list(GATE1_MARKETPLACE_DOMAINS)):
@@ -243,13 +258,8 @@ def evaluate_serp_payload(
                 ):
                     rel_domain_hits.add(host)
 
-            matched_comp = domain_matches(host, competitor_domains)
-            # Require SERP title/snippet to match the product's KS relevance_terms if configured
-            if matched_comp and active_rel_terms:
-                if not any(_phrase_matches(term, title_lower, combined_lower) for term in active_rel_terms):
-                    matched_comp = ""
-
-            matched_noise = domain_matches(host, noise_domains)
+            is_community = bool(domain_matches(host, list(COMMUNITY_INFO_DOMAINS)))
+            matched_noise = "" if is_community else domain_matches(host, noise_domains)
             if matched_comp and matched_comp not in comp_hits:
                 comp_hits.append(matched_comp)
             if matched_noise:
