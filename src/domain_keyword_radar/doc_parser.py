@@ -70,10 +70,14 @@ def fetch_web_page(url: str, timeout: int = 20) -> tuple[str, str]:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw_html = resp.read().decode("utf-8", errors="replace")
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (urllib.error.URLError, TimeoutError):
         if shutil.which("curl"):
+            cmd = ["curl", "-sSL", "--retry", "2", "--max-time", str(max(timeout, 30)), "-A", ua]
+            if os.name == "nt":
+                cmd.append("--ssl-no-revoke")
+            cmd.append(url.strip())
             proc = subprocess.run(
-                ["curl", "-sSL", "--max-time", str(max(timeout, 30)), "-A", ua, url.strip()],
+                cmd,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
