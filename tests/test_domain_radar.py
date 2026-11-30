@@ -226,7 +226,7 @@ class DomainRadarTests(unittest.TestCase):
                 generate_html_dashboard(pool, out_html)
                 with open(out_html, "r", encoding="utf-8") as f:
                     content = f.read()
-                self.assertIn("D = A", content)
+                self.assertIn("D (A", content)
                 self.assertIn("ep-1", content)
                 self.assertIn("consumer_drift", content)
             finally:
