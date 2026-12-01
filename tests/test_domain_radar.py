@@ -375,6 +375,90 @@ class DomainRadarTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_google_ads_api_sync_and_search_terms(self) -> None:
+        from domain_keyword_radar.google_ads import (
+            GoogleAdsConfig,
+            GoogleAdsKeywordClient,
+            sync_google_ads_ideas_to_pool,
+        )
+
+        cfg = GoogleAdsConfig(
+            developer_token="dev-tok",
+            client_id="cid",
+            client_secret="sec",
+            refresh_token="ref",
+            customer_id="1234567890",
+        )
+
+        def fake_http(url: str, payload: dict) -> dict:
+            if url.endswith(":generateKeywordIdeas"):
+                self.assertEqual(payload["geoTargetConstants"], ["geoTargetConstants/2840"])
+                return {
+                    "results": [
+                        {
+                            "text": "handheld lidar scanner",
+                            "keywordIdeaMetrics": {
+                                "avgMonthlySearches": "1900",
+                                "highTopOfPageBidMicros": "3250000",
+                                "competition": "HIGH",
+                                "competitionIndex": 78,
+                            },
+                        },
+                        {
+                            "text": "handheld lidar scanner price",
+                            "keywordIdeaMetrics": {
+                                "avgMonthlySearches": "480",
+                                "highTopOfPageBidMicros": "4100000",
+                            },
+                        },
+                        {
+                            "text": "free handheld lidar scanner",
+                            "keywordIdeaMetrics": {"avgMonthlySearches": "720"},
+                        },
+                    ]
+                }
+            return {
+                "results": [
+                    {
+                        "searchTermView": {"searchTerm": "handheld lidar scanner commercial"},
+                        "metrics": {
+                            "impressions": "120",
+                            "clicks": "14",
+                            "costMicros": "42000000",
+                            "conversions": 2.0,
+                        },
+                    }
+                ]
+            }
+
+        client = GoogleAdsKeywordClient(cfg, min_qps_interval_sec=0.0, http_fn=fake_http)
+        st_rows = client.fetch_search_terms()
+        self.assertEqual(len(st_rows), 1)
+        self.assertEqual(st_rows[0]["clicks"], 14)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = DomainPool(os.path.join(tmp, "gads.db"))
+            try:
+                pool.set_meta("include_terms", ["lidar"])
+                pool.add_negative_rule("free", "NEG_LOW_INTENT", "Freebie")
+                pool.ensure_scenario("s1")
+                pool.start_run("r1", "us", "en")
+                pool.upsert_keyword("handheld lidar scanner", "s1", "seed", "r1", initial_state="HIGH_FIT")
+
+                summary = sync_google_ads_ideas_to_pool(pool, client, gl="us", hl="en")
+                self.assertEqual(summary["ideas_fetched"], 3)
+                self.assertEqual(summary["hydrated"], 1)
+                self.assertEqual(summary["discovered"], 1)
+                self.assertEqual(summary["rejected"], 1)
+
+                kws = {r["keyword_norm"]: r for r in pool.list_keywords()}
+                self.assertEqual(kws["handheld lidar scanner"]["search_volume"], 1900)
+                self.assertEqual(kws["handheld lidar scanner"]["cpc_micros"], 3250000)
+                self.assertEqual(kws["handheld lidar scanner price"]["state"], "DISCOVERED")
+                self.assertEqual(kws["free handheld lidar scanner"]["state"], "REJECTED")
+            finally:
+                pool.close()
+
 
 if __name__ == "__main__":
     unittest.main()

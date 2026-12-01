@@ -25,6 +25,11 @@ from .evaluator import (
     probe_ads_for_keywords,
     run_expansion,
 )
+from .google_ads import (
+    GoogleAdsKeywordClient,
+    load_google_ads_config,
+    sync_google_ads_ideas_to_pool,
+)
 from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
@@ -601,6 +606,30 @@ def cmd_probe_markets(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_sync_ads_ideas(args: argparse.Namespace) -> None:
+    cfg = load_google_ads_config(args.env_file)
+    if cfg is None:
+        raise SystemExit(
+            "Missing Google Ads API credentials. Set GOOGLE_ADS_DEVELOPER_TOKEN, "
+            "GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET, GOOGLE_ADS_REFRESH_TOKEN, "
+            "and GOOGLE_ADS_CUSTOMER_ID in .env or environment."
+        )
+    client = GoogleAdsKeywordClient(cfg)
+    pool = DomainPool(args.db)
+    try:
+        res = sync_google_ads_ideas_to_pool(
+            pool=pool,
+            client=client,
+            gl=args.gl,
+            hl=args.hl,
+            page_url=args.page_url,
+            min_volume=args.min_volume,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def cmd_probe_ads(args: argparse.Namespace) -> None:
     env_vars: dict[str, str] = {}
     for candidate in (".env", "serpapi.env", args.env_file):
@@ -808,6 +837,20 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
 
     pool = DomainPool(args.db)
     try:
+        gads_sync: dict[str, Any] = {"skipped": "no GOOGLE_ADS_* credentials"}
+        gads_cfg = load_google_ads_config(".env")
+        if gads_cfg is not None:
+            gads_client = GoogleAdsKeywordClient(gads_cfg)
+            primary_gl_cfg = args.gl or pool.get_meta("gl", "us") or "us"
+            primary_hl_cfg = args.hl or pool.get_meta("hl", "en") or "en"
+            gads_sync = sync_google_ads_ideas_to_pool(
+                pool=pool,
+                client=gads_client,
+                gl=primary_gl_cfg,
+                hl=primary_hl_cfg,
+                page_url=args.doc if str(args.doc).startswith("http") else "",
+            )
+
         expand_summary = run_expansion(
             pool=pool,
             api_key=api_key,
@@ -862,6 +905,7 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
             {
                 "doc_mode": mode,
                 "init": init_summary,
+                "google_ads_sync": gads_sync,
                 "expand": expand_summary,
                 "markets_probed": len(market_summary),
                 "top_market_expansions": top_market_expansions,
@@ -960,6 +1004,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_ads.add_argument("--limit", type=int, default=10)
     p_ads.add_argument("--delay", type=float, default=0.2)
     p_ads.set_defaults(func=cmd_probe_ads)
+
+    p_gads = sub.add_parser(
+        "sync-ads-ideas",
+        help="Fetch free keyword ideas + Search Volume + CPC via official Google Ads API",
+    )
+    p_gads.add_argument("--db", required=True)
+    p_gads.add_argument("--env-file", default=".env")
+    p_gads.add_argument("--gl", default="us")
+    p_gads.add_argument("--hl", default="en")
+    p_gads.add_argument("--page-url", default="")
+    p_gads.add_argument("--min-volume", type=int, default=10)
+    p_gads.set_defaults(func=cmd_sync_ads_ideas)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),
