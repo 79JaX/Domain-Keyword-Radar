@@ -181,6 +181,15 @@ def _pascal_label(raw: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in parts) or "Core"
 
 
+def _suggest_daily_budget(cpc_micros: int | None, fallback: str = "$10/day") -> str:
+    """Compute cold-start daily budget (~5 clicks/day, rounded to $5, min $10/day)."""
+    if cpc_micros is None or cpc_micros <= 0:
+        return f"{fallback} (待定)"
+    cpc = cpc_micros / 1_000_000
+    suggested = max(10, int(round((cpc * 5.0) / 5.0) * 5))
+    return f"${suggested}/day"
+
+
 def export_ads_build_pack(
     pool: DomainPool,
     out_dir: str,
@@ -239,7 +248,7 @@ def export_ads_build_pack(
                     "Campaign": campaign_name,
                     "Ad Group": ag_name,
                     "State": r["state"],
-                    "Daily Budget": daily_budget,
+                    "Daily Budget": _suggest_daily_budget(r["cpc_micros"], daily_budget),
                     "Keyword": r["keyword_display"],
                     "Match Type": "Exact" if r["state"] == "HIGH_FIT" else "Phrase",
                     "Search Volume": vol,
@@ -406,7 +415,7 @@ def export_portfolio_build_workbook(
                     camp,
                     ag,
                     intent_desc,
-                    daily_budget,
+                    _suggest_daily_budget(r["cpc_micros"], daily_budget),
                     r["keyword_display"],
                     match_type,
                     vol,
