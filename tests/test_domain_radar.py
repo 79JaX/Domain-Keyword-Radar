@@ -462,6 +462,7 @@ class DomainRadarTests(unittest.TestCase):
     def test_sop_cn_csv_search_terms_and_layered_negatives(self) -> None:
         from domain_keyword_radar.sop_bridge import (
             analyze_search_terms_for_sop,
+            export_ads_build_pack,
             export_sop_negative_layers,
         )
 
@@ -498,6 +499,16 @@ class DomainRadarTests(unittest.TestCase):
                 layers = export_sop_negative_layers(pool, tmp)
                 self.assertEqual(layers["account_shared_count"], 1)
                 self.assertEqual(layers["campaign_negatives_count"], 1)
+
+                pool.ensure_scenario("indoor_scan")
+                pool.start_run("r-pack", "us", "en")
+                pool.set_meta("product_name", "FJD Trion C1")
+                pool.upsert_keyword("handheld indoor lidar", "indoor_scan", "seed", "r-pack", initial_state="HIGH_FIT")
+                pack = export_ads_build_pack(pool, tmp, gl="us")
+                self.assertEqual(pack["keywords_count"], 2)
+                self.assertEqual(pack["ad_groups_count"], 2)
+                self.assertTrue(os.path.exists(pack["keywords_build_csv"]))
+                self.assertTrue(os.path.exists(pack["rsa_assets_csv"]))
             finally:
                 pool.close()
 

@@ -220,14 +220,16 @@ class GoogleAdsKeywordClient:
                 continue
             metrics = item.get("keywordIdeaMetrics") or {}
             vol = _parse_int_or_none(metrics.get("avgMonthlySearches"))
-            cpc_micros = _parse_int_or_none(
-                metrics.get("highTopOfPageBidMicros") or metrics.get("lowTopOfPageBidMicros")
-            )
+            low_cpc = _parse_int_or_none(metrics.get("lowTopOfPageBidMicros"))
+            high_cpc = _parse_int_or_none(metrics.get("highTopOfPageBidMicros"))
+            cpc_micros = high_cpc if high_cpc is not None else low_cpc
             ideas.append(
                 {
                     "keyword": text,
                     "search_volume": vol,
                     "cpc_micros": cpc_micros,
+                    "low_cpc_micros": low_cpc,
+                    "high_cpc_micros": high_cpc,
                     "competition": str(metrics.get("competition") or "UNSPECIFIED"),
                     "competition_index": _parse_int_or_none(metrics.get("competitionIndex")),
                 }

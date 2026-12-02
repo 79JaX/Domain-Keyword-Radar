@@ -8,7 +8,9 @@ daily Search Terms action list).
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import os
+import re
 import uuid
 from typing import Any
 
@@ -163,4 +165,134 @@ def analyze_search_terms_for_sop(
         "negative_actions": neg_candidates,
         "promote_actions": promote_candidates,
         "actions": actions,
+    }
+
+
+def _fit_char_limit(text: str, limit: int) -> str:
+    cleaned = " ".join(text.strip().split())
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit].rsplit(" ", 1)[0].strip()
+    return cut if cut else cleaned[:limit]
+
+
+def _pascal_label(raw: str) -> str:
+    parts = [p for p in re.split(r"[^a-zA-Z0-9]+", raw) if p]
+    return "".join(p[:1].upper() + p[1:] for p in parts) or "Core"
+
+
+def export_ads_build_pack(
+    pool: DomainPool,
+    out_dir: str,
+    gl: str = "us",
+    bu: str = "FJD BU",
+    daily_budget: str = "$10/day",
+) -> dict[str, Any]:
+    """Export Google Ads Launch-ready Keyword Build Sheet & RSA Assets Draft (30/90 char limits)."""
+    os.makedirs(out_dir, exist_ok=True)
+    norm_gl = gl.strip().lower() or "us"
+    product_name = str(pool.get_meta("product_name", "Product") or "Product")
+    hl = str(pool.get_meta("hl", "en") or "en")
+    date_tag = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
+    campaign_name = f"Search_Product_FJD_{product_name}_{bu}_{hl}_{norm_gl.upper()}_Leads_{date_tag}"
+
+    rows = pool.conn.execute(
+        """
+        SELECT keyword_display, scenario_id, state, source_type, search_volume, cpc_micros, rule_code
+        FROM keywords
+        WHERE gl = ? AND state IN ('HIGH_FIT', 'MEDIUM_FIT')
+        ORDER BY CASE state WHEN 'HIGH_FIT' THEN 1 ELSE 2 END, keyword_id ASC
+        """,
+        (norm_gl,),
+    ).fetchall()
+
+    kw_path = os.path.join(out_dir, f"sop_{norm_gl}_keywords_build.csv")
+    ad_groups_seen: dict[str, str] = {}
+    kw_count = 0
+    with open(kw_path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "Campaign",
+                "Ad Group",
+                "State",
+                "Daily Budget",
+                "Keyword",
+                "Match Type",
+                "Search Volume",
+                "Est. CPC",
+            ],
+        )
+        writer.writeheader()
+        for r in rows:
+            rule_code = str(r["rule_code"] or "")
+            if rule_code.startswith("INFO_QUESTION") or rule_code.startswith("COMP_BRAND:"):
+                continue
+            scen = str(r["scenario_id"] or "core")
+            suffix = "_PriceIntent" if r["source_type"] == "intent_matrix" else ""
+            ag_name = f"Product_{_pascal_label(scen)}{suffix}"
+            ad_groups_seen.setdefault(ag_name, r["keyword_display"])
+            vol = r["search_volume"] if r["search_volume"] is not None else "UNKNOWN"
+            cpc = f"${r['cpc_micros'] / 1_000_000:.2f}" if r["cpc_micros"] is not None else "UNKNOWN"
+            writer.writerow(
+                {
+                    "Campaign": campaign_name,
+                    "Ad Group": ag_name,
+                    "State": r["state"],
+                    "Daily Budget": daily_budget,
+                    "Keyword": r["keyword_display"],
+                    "Match Type": "Exact" if r["state"] == "HIGH_FIT" else "Phrase",
+                    "Search Volume": vol,
+                    "Est. CPC": cpc,
+                }
+            )
+            kw_count += 1
+
+    d_model = pool.get_domain_d()
+    boundaries = (d_model.get("A_private_boundaries") or {}).get("product_boundaries") or []
+    rsa_path = os.path.join(out_dir, f"sop_{norm_gl}_rsa_assets_draft.csv")
+    with open(rsa_path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "Campaign",
+                "Ad Group",
+                "Headline 1 (<=30)",
+                "Headline 2 (<=30)",
+                "Headline 3 (<=30)",
+                "Description 1 (<=90)",
+                "Description 2 (<=90)",
+            ],
+        )
+        writer.writeheader()
+        desc1 = _fit_char_limit(
+            boundaries[0] if boundaries else f"Official {product_name} B2B Solution. Request a Demo Today.",
+            90,
+        )
+        desc2 = _fit_char_limit(
+            boundaries[1] if len(boundaries) > 1 else f"Built for Commercial Teams. Fast Setup & Reliable Output with {product_name}.",
+            90,
+        )
+        for ag_name, sample_kw in ad_groups_seen.items():
+            h1 = _fit_char_limit(product_name, 30)
+            h2 = _fit_char_limit(sample_kw.title(), 30)
+            h3 = _fit_char_limit("Request A Live Demo", 30)
+            writer.writerow(
+                {
+                    "Campaign": campaign_name,
+                    "Ad Group": ag_name,
+                    "Headline 1 (<=30)": h1,
+                    "Headline 2 (<=30)": h2,
+                    "Headline 3 (<=30)": h3,
+                    "Description 1 (<=90)": desc1,
+                    "Description 2 (<=90)": desc2,
+                }
+            )
+
+    return {
+        "campaign": campaign_name,
+        "keywords_build_csv": kw_path,
+        "keywords_count": kw_count,
+        "rsa_assets_csv": rsa_path,
+        "ad_groups_count": len(ad_groups_seen),
     }

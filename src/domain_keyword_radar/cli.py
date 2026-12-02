@@ -33,7 +33,11 @@ from .google_ads import (
 from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
-from .sop_bridge import analyze_search_terms_for_sop, export_sop_negative_layers
+from .sop_bridge import (
+    analyze_search_terms_for_sop,
+    export_ads_build_pack,
+    export_sop_negative_layers,
+)
 
 
 def _infer_rule_code(pattern: str) -> str:
@@ -630,6 +634,21 @@ def cmd_export_sop_negatives(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_export_build_pack(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        res = export_ads_build_pack(
+            pool=pool,
+            out_dir=args.out_dir,
+            gl=args.gl,
+            bu=args.bu,
+            daily_budget=args.daily_budget,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def cmd_sync_ads_ideas(args: argparse.Namespace) -> None:
     cfg = load_google_ads_config(args.env_file)
     if cfg is None:
@@ -1058,6 +1077,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_sop_neg.add_argument("--db", required=True)
     p_sop_neg.add_argument("--out-dir", required=True)
     p_sop_neg.set_defaults(func=cmd_export_sop_negatives)
+
+    p_pack = sub.add_parser(
+        "export-build-pack",
+        help="Export Google Ads Launch-ready Keyword Build Sheet & RSA Assets Draft (30/90 char limits)",
+    )
+    p_pack.add_argument("--db", required=True)
+    p_pack.add_argument("--out-dir", required=True)
+    p_pack.add_argument("--gl", default="us")
+    p_pack.add_argument("--bu", default="FJD BU")
+    p_pack.add_argument("--daily-budget", default="$10/day")
+    p_pack.set_defaults(func=cmd_export_build_pack)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),
