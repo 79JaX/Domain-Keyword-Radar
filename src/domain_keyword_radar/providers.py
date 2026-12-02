@@ -101,6 +101,10 @@ DEFAULT_AD_LOCATIONS = {
     "de": "Berlin, Germany",
     "fr": "Paris, France",
     "jp": "Tokyo, Japan",
+    "sg": "Singapore",
+    "es": "Madrid, Spain",
+    "it": "Rome, Italy",
+    "nl": "Amsterdam, Netherlands",
 }
 
 
