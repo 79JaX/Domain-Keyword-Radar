@@ -23,7 +23,7 @@ from .pools import DomainPool
 from .providers import load_env_dict, normalize_gl
 
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
-DEFAULT_GOOGLE_ADS_API_VERSION = "v18"
+DEFAULT_GOOGLE_ADS_API_VERSION = "v26"
 
 GOOGLE_ADS_GEO_CONSTANTS: dict[str, str] = {
     "us": "geoTargetConstants/2840",
@@ -53,12 +53,13 @@ GOOGLE_ADS_LANG_CONSTANTS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class GoogleAdsConfig:
-    developer_token: str
-    client_id: str
-    client_secret: str
-    refresh_token: str
     customer_id: str
+    developer_token: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+    refresh_token: str = ""
     login_customer_id: str = ""
+    token_endpoint: str = ""
     api_version: str = DEFAULT_GOOGLE_ADS_API_VERSION
 
 
@@ -67,7 +68,7 @@ def _strip_cid(cid: str) -> str:
 
 
 def load_google_ads_config(env_file: str = ".env") -> GoogleAdsConfig | None:
-    """Load Google Ads OAuth + Developer Token config from env or .env file."""
+    """Load Google Ads TokenEndpoint or OAuth+DeveloperToken config from env / .env."""
     env_vars: dict[str, str] = {}
     if env_file and os.path.exists(env_file):
         env_vars.update(load_env_dict(env_file))
@@ -75,11 +76,26 @@ def load_google_ads_config(env_file: str = ".env") -> GoogleAdsConfig | None:
         if k.startswith("GOOGLE_ADS_") and v.strip():
             env_vars[k] = v.strip()
 
+    customer_id = _strip_cid(env_vars.get("GOOGLE_ADS_CUSTOMER_ID", ""))
+    token_endpoint = env_vars.get("GOOGLE_ADS_TOKEN_ENDPOINT", "").strip()
+    api_version = (
+        env_vars.get("GOOGLE_ADS_API_VERSION", DEFAULT_GOOGLE_ADS_API_VERSION).strip()
+        or DEFAULT_GOOGLE_ADS_API_VERSION
+    )
+    login_cid = _strip_cid(env_vars.get("GOOGLE_ADS_LOGIN_CUSTOMER_ID", ""))
+
+    if token_endpoint and customer_id:
+        return GoogleAdsConfig(
+            customer_id=customer_id,
+            login_customer_id=login_cid,
+            token_endpoint=token_endpoint,
+            api_version=api_version,
+        )
+
     dev_token = env_vars.get("GOOGLE_ADS_DEVELOPER_TOKEN", "").strip()
     client_id = env_vars.get("GOOGLE_ADS_CLIENT_ID", "").strip()
     client_secret = env_vars.get("GOOGLE_ADS_CLIENT_SECRET", "").strip()
     refresh_token = env_vars.get("GOOGLE_ADS_REFRESH_TOKEN", "").strip()
-    customer_id = _strip_cid(env_vars.get("GOOGLE_ADS_CUSTOMER_ID", ""))
     if not all([dev_token, client_id, client_secret, refresh_token, customer_id]):
         return None
 
@@ -89,9 +105,8 @@ def load_google_ads_config(env_file: str = ".env") -> GoogleAdsConfig | None:
         client_secret=client_secret,
         refresh_token=refresh_token,
         customer_id=customer_id,
-        login_customer_id=_strip_cid(env_vars.get("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "")),
-        api_version=env_vars.get("GOOGLE_ADS_API_VERSION", DEFAULT_GOOGLE_ADS_API_VERSION).strip()
-        or DEFAULT_GOOGLE_ADS_API_VERSION,
+        login_customer_id=login_cid,
+        api_version=api_version,
     )
 
 
@@ -119,6 +134,7 @@ class GoogleAdsKeywordClient:
         self._last_planning_call_ts = 0.0
         self._access_token = ""
         self._token_expires_at = 0.0
+        self._dynamic_login_cid = self.config.login_customer_id
 
     def _wait_for_qps(self) -> None:
         if self.min_qps_interval_sec <= 0:
@@ -132,6 +148,29 @@ class GoogleAdsKeywordClient:
     def _get_access_token(self) -> str:
         if self._access_token and time.time() < self._token_expires_at - 60:
             return self._access_token
+
+        if self.config.token_endpoint:
+            for attempt in range(3):
+                try:
+                    req = urllib.request.Request(
+                        self.config.token_endpoint,
+                        headers={"Accept": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                    d = payload.get("data") or {}
+                    self._access_token = str(d["accessToken"])
+                    self._token_expires_at = time.time() + int(d.get("expiresIn", 3600))
+                    if d.get("loginCustomerId"):
+                        self._dynamic_login_cid = _strip_cid(str(d["loginCustomerId"]))
+                    return self._access_token
+                except (urllib.error.URLError, KeyError, TimeoutError):
+                    if attempt < 2:
+                        time.sleep(1.0)
+                        continue
+                    raise
+
         body = urllib.parse.urlencode(
             {
                 "client_id": self.config.client_id,
@@ -158,11 +197,12 @@ class GoogleAdsKeywordClient:
         token = self._get_access_token()
         headers = {
             "Authorization": f"Bearer {token}",
-            "developer-token": self.config.developer_token,
             "Content-Type": "application/json",
         }
-        if self.config.login_customer_id:
-            headers["login-customer-id"] = self.config.login_customer_id
+        if self.config.developer_token:
+            headers["developer-token"] = self.config.developer_token
+        if self._dynamic_login_cid:
+            headers["login-customer-id"] = self._dynamic_login_cid
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
