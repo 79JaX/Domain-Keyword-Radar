@@ -9,6 +9,7 @@ Provides:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -203,18 +204,25 @@ class GoogleAdsKeywordClient:
             headers["developer-token"] = self.config.developer_token
         if self._dynamic_login_cid:
             headers["login-customer-id"] = self._dynamic_login_cid
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Google Ads API HTTP {exc.code}: {err_body}") from exc
+        for attempt in range(3):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"Google Ads API HTTP {exc.code}: {err_body}") from exc
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise RuntimeError(f"Google Ads API network error: {exc}") from exc
+        raise RuntimeError("Google Ads API request failed")
 
     def generate_keyword_ideas(
         self,
