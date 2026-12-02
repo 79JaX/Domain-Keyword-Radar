@@ -194,7 +194,7 @@ def _parse_optional_cpc_micros(raw: str | None) -> int | None:
 
 
 def load_external_csv(path: str) -> list[dict[str, Any]]:
-    """Parse Google Ads / SpyFu / Semrush CSV exports without coercing UNKNOWN to 0."""
+    """Parse Google Ads (EN/CN) / SpyFu / Semrush CSV exports without coercing UNKNOWN to 0."""
     rows: list[dict[str, Any]] = []
     with open(path, "r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -204,6 +204,10 @@ def load_external_csv(path: str) -> list[dict[str, Any]]:
                 lowered.get("keyword")
                 or lowered.get("search term")
                 or lowered.get("query")
+                or lowered.get("关键字")
+                or lowered.get("关键词")
+                or lowered.get("搜索字词")
+                or lowered.get("搜索词")
                 or ""
             )
             if not kw:
@@ -212,17 +216,60 @@ def load_external_csv(path: str) -> list[dict[str, Any]]:
                 lowered.get("search volume")
                 or lowered.get("avg. monthly searches")
                 or lowered.get("volume")
+                or lowered.get("平均每月搜索量")
+                or lowered.get("月均搜索量")
             )
             cpc_raw = (
                 lowered.get("cpc")
                 or lowered.get("avg. cpc")
                 or lowered.get("top of page bid (high range)")
+                or lowered.get("平均每次点击费用")
+                or lowered.get("平均 cpc")
+                or lowered.get("页首出价（高价位）")
             )
             rows.append(
                 {
                     "keyword": kw,
                     "search_volume": _parse_optional_int(vol_raw),
                     "cpc_micros": _parse_optional_cpc_micros(cpc_raw),
+                }
+            )
+    return rows
+
+
+def load_search_terms_csv(path: str) -> list[dict[str, Any]]:
+    """Parse Google Ads Search Terms Report (EN/CN) exported per team SOP."""
+    rows: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for raw in reader:
+            lowered = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
+            term = (
+                lowered.get("search term")
+                or lowered.get("搜索字词")
+                or lowered.get("搜索词")
+                or lowered.get("query")
+                or ""
+            )
+            if not term:
+                continue
+            clicks = _parse_optional_int(lowered.get("clicks") or lowered.get("点击次数")) or 0
+            impr = _parse_optional_int(lowered.get("impressions") or lowered.get("展示次数")) or 0
+            cost_micros = _parse_optional_cpc_micros(lowered.get("cost") or lowered.get("费用")) or 0
+            conv_raw = (lowered.get("conversions") or lowered.get("转化次数") or "0").replace(",", "")
+            try:
+                conversions = float(conv_raw) if conv_raw and conv_raw not in {"--", "N/A"} else 0.0
+            except ValueError:
+                conversions = 0.0
+            rows.append(
+                {
+                    "search_term": term,
+                    "match_type": lowered.get("match type") or lowered.get("匹配类型") or "",
+                    "added_excluded": lowered.get("added/excluded") or lowered.get("已添加/已排除") or "",
+                    "clicks": clicks,
+                    "impressions": impr,
+                    "cost_micros": cost_micros,
+                    "conversions": conversions,
                 }
             )
     return rows

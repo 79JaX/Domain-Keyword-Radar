@@ -33,6 +33,7 @@ from .google_ads import (
 from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
+from .sop_bridge import analyze_search_terms_for_sop, export_sop_negative_layers
 
 
 def _infer_rule_code(pattern: str) -> str:
@@ -606,6 +607,29 @@ def cmd_probe_markets(args: argparse.Namespace) -> None:
         pool.close()
 
 
+def cmd_ingest_search_terms(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        res = analyze_search_terms_for_sop(
+            pool=pool,
+            csv_path=args.csv,
+            gl=args.gl,
+            hl=args.hl,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
+def cmd_export_sop_negatives(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        res = export_sop_negative_layers(pool=pool, out_dir=args.out_dir)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def cmd_sync_ads_ideas(args: argparse.Namespace) -> None:
     cfg = load_google_ads_config(args.env_file)
     if cfg is None:
@@ -1016,6 +1040,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_gads.add_argument("--page-url", default="")
     p_gads.add_argument("--min-volume", type=int, default=10)
     p_gads.set_defaults(func=cmd_sync_ads_ideas)
+
+    p_st = sub.add_parser(
+        "ingest-search-terms",
+        help="Triage Google Ads Search Terms Report (EN/CN CSV) into SOP daily actions",
+    )
+    p_st.add_argument("--db", required=True)
+    p_st.add_argument("--csv", required=True)
+    p_st.add_argument("--gl", default="us")
+    p_st.add_argument("--hl", default="en")
+    p_st.set_defaults(func=cmd_ingest_search_terms)
+
+    p_sop_neg = sub.add_parser(
+        "export-sop-negatives",
+        help="Export Account-Shared vs. Campaign-Level negative keyword CSVs per SOP",
+    )
+    p_sop_neg.add_argument("--db", required=True)
+    p_sop_neg.add_argument("--out-dir", required=True)
+    p_sop_neg.set_defaults(func=cmd_export_sop_negatives)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),

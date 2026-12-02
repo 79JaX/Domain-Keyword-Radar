@@ -459,6 +459,48 @@ class DomainRadarTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_sop_cn_csv_search_terms_and_layered_negatives(self) -> None:
+        from domain_keyword_radar.sop_bridge import (
+            analyze_search_terms_for_sop,
+            export_sop_negative_layers,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cn_kp = os.path.join(tmp, "kp_cn.csv")
+            with open(cn_kp, "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["关键字", "平均每月搜索量", "平均每次点击费用"])
+                w.writerow(["handheld lidar scanner", "2,400", "¥12.50"])
+            parsed = load_external_csv(cn_kp)
+            self.assertEqual(parsed[0]["search_volume"], 2400)
+            self.assertEqual(parsed[0]["cpc_micros"], 12_500_000)
+
+            st_csv = os.path.join(tmp, "search_terms_cn.csv")
+            with open(st_csv, "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["搜索字词", "匹配类型", "点击次数", "费用", "转化次数"])
+                w.writerow(["free room scanner app", "广泛匹配", "5", "$8.20", "0"])
+                w.writerow(["handheld lidar floor plan scanner", "词组匹配", "4", "$14.00", "1"])
+
+            pool = DomainPool(os.path.join(tmp, "sop.db"))
+            try:
+                pool.set_meta("include_terms", ["lidar"])
+                pool.add_negative_rule("free", "NEG_LOW_INTENT", "Freebie")
+                pool.add_negative_rule("laser distance meter", "NEG_DOMAIN_RULE", "Off-category")
+
+                res = analyze_search_terms_for_sop(pool, st_csv)
+                self.assertEqual(res["rows_parsed"], 2)
+                self.assertEqual(res["negative_actions"], 1)
+                self.assertEqual(res["promote_actions"], 1)
+                self.assertEqual(res["actions"][0]["action"], "ADD_NEGATIVE_ACCOUNT_SHARED")
+                self.assertEqual(res["actions"][1]["action"], "PROMOTE_TO_EXACT_PHRASE")
+
+                layers = export_sop_negative_layers(pool, tmp)
+                self.assertEqual(layers["account_shared_count"], 1)
+                self.assertEqual(layers["campaign_negatives_count"], 1)
+            finally:
+                pool.close()
+
 
 if __name__ == "__main__":
     unittest.main()
