@@ -296,3 +296,163 @@ def export_ads_build_pack(
         "rsa_assets_csv": rsa_path,
         "ad_groups_count": len(ad_groups_seen),
     }
+
+
+def _safe_sheet_title(raw: str, suffix: str, used: set[str]) -> str:
+    clean = re.sub(r"[\\/*?:\[\]]", "", raw).strip() or "Product"
+    max_base = max(1, 31 - len(suffix))
+    base = clean[:max_base]
+    title = f"{base}{suffix}"
+    idx = 2
+    while title in used:
+        tag = f"{idx}"
+        title = f"{clean[:max(1, max_base - len(tag))]}{tag}{suffix}"
+        idx += 1
+    used.add(title)
+    return title
+
+
+def export_portfolio_build_workbook(
+    db_paths: list[str],
+    out_xlsx: str,
+    daily_budget: str = "$10/day",
+) -> dict[str, Any]:
+    """Export a multi-product SOP-standard Google Ads Build Workbook (.xlsx) for any N products."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_xlsx)), exist_ok=True)
+    wb = openpyxl.Workbook()
+    header_fill = PatternFill("solid", fgColor="D9F3FD")
+    header_font = Font(bold=True, size=10)
+    body_font = Font(size=10)
+
+    ws_rule = wb.active
+    ws_rule.title = "规则&字段说明"
+    rules_rows = [
+        ["广告系列命名规则", "Search_Product_FJD_{产品}_{销售大区}_{语种}_{国家}_Leads_{创建日期}"],
+        ["广告组命名规则", "Product_{场景主题} / Product_{场景主题}_PriceIntent（按搜索意图严格隔离）"],
+        ["标题规范", "最多15个，字符限制 <= 30"],
+        ["广告内容描述规范", "最多4个，字符限制 <= 90"],
+        ["匹配类型说明", "HIGH_FIT 主力精准词建议 Exact；MEDIUM_FIT 场景测试词建议 Phrase"],
+        ["数据来源说明", "Google Ads v26 API 免费扩词+量价初筛，Serper 仅做 Gate 1 首页排异验真"],
+    ]
+    for r_idx, row in enumerate(rules_rows, 1):
+        for c_idx, val in enumerate(row, 1):
+            cell = ws_rule.cell(r_idx, c_idx, val)
+            cell.font = header_font if c_idx == 1 else body_font
+            if c_idx == 1:
+                cell.fill = header_fill
+    ws_rule.column_dimensions["A"].width = 24
+    ws_rule.column_dimensions["B"].width = 92
+
+    headers = [
+        "广告系列",
+        "广告组",
+        "搜索意图",
+        "日预算",
+        "关键词",
+        "建议匹配类型（Exact / Phrase / Broad）",
+        "月均搜索量",
+        "CPC",
+        "页首出价（低）",
+        "页首出价（高）",
+        "Competitive Density",
+    ]
+    date_tag = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
+    used_titles = {"规则&字段说明", "否定词排除列表"}
+    neg_rows: list[list[Any]] = []
+    total_keywords = 0
+
+    for db_path in db_paths:
+        pool = DomainPool(db_path)
+        try:
+            pname = str(pool.get_meta("product_name", os.path.basename(db_path)) or "Product")
+            short_prod = re.sub(r"[^A-Za-z0-9]+", "", pname)[:18] or "Product"
+            tab_name = _safe_sheet_title(pname, "-关键词", used_titles)
+            ws = wb.create_sheet(tab_name)
+            for c_idx, h in enumerate(headers, 1):
+                cell = ws.cell(1, c_idx, h)
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = Alignment(vertical="center")
+
+            rows = pool.conn.execute(
+                """
+                SELECT keyword_display, scenario_id, state, source_type, gl, hl, search_volume, cpc_micros, rule_code
+                FROM keywords
+                WHERE state IN ('HIGH_FIT', 'MEDIUM_FIT')
+                ORDER BY CASE gl WHEN 'us' THEN 0 ELSE 1 END, gl, COALESCE(search_volume, -1) DESC,
+                         CASE state WHEN 'HIGH_FIT' THEN 1 ELSE 2 END, keyword_id ASC
+                """
+            ).fetchall()
+
+            r_idx = 2
+            for r in rows:
+                rc = str(r["rule_code"] or "")
+                if rc.startswith("INFO_QUESTION") or rc.startswith("COMP_BRAND:"):
+                    continue
+                gl_u = r["gl"].upper()
+                hl = r["hl"]
+                camp = f"Search_Product_FJD_{short_prod}_Global_{hl}_{gl_u}_Leads_{date_tag}"
+                suffix = "_PriceIntent" if r["source_type"] == "intent_matrix" else ""
+                ag = f"Product_{_pascal_label(r['scenario_id'])}{suffix}"
+                intent_desc = f"{pname}（{r['scenario_id']} | {gl_u}）"
+                match_type = "Exact" if r["state"] == "HIGH_FIT" else "Phrase"
+                vol = r["search_volume"] if r["search_volume"] is not None else ""
+                cpc_str = f"${r['cpc_micros'] / 1_000_000:.2f}" if r["cpc_micros"] is not None else ""
+
+                row_vals = [
+                    camp,
+                    ag,
+                    intent_desc,
+                    daily_budget,
+                    r["keyword_display"],
+                    match_type,
+                    vol,
+                    cpc_str,
+                    "",
+                    cpc_str,
+                    r["state"],
+                ]
+                for c_idx, v in enumerate(row_vals, 1):
+                    cell = ws.cell(r_idx, c_idx, v)
+                    cell.font = body_font
+                r_idx += 1
+                total_keywords += 1
+
+            for nr in pool.list_negative_rules():
+                pat = str(nr.get("pattern", "")).strip()
+                code = str(nr.get("rule_code", "")).strip()
+                layer = (
+                    "账户级共享排除"
+                    if (code in ACCOUNT_LEVEL_CODES or pat.lower() in ACCOUNT_LEVEL_PATTERNS)
+                    else "产品/系列级否定"
+                )
+                neg_rows.append([pname, layer, pat, code, nr.get("hit_count", 0), nr.get("reason", "")])
+
+            for idx, w in enumerate([42, 28, 38, 10, 34, 24, 12, 10, 14, 14, 18], 1):
+                ws.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = w
+        finally:
+            pool.close()
+
+    ws_neg = wb.create_sheet("否定词排除列表")
+    neg_headers = ["产品", "排除层级", "否定词", "规则分类", "拦截命中次数", "原因说明"]
+    for c_idx, h in enumerate(neg_headers, 1):
+        cell = ws_neg.cell(1, c_idx, h)
+        cell.font = header_font
+        cell.fill = header_fill
+    for r_idx, row in enumerate(neg_rows, 2):
+        for c_idx, v in enumerate(row, 1):
+            cell = ws_neg.cell(r_idx, c_idx, v)
+            cell.font = body_font
+    for idx, w in enumerate([34, 18, 28, 20, 14, 42], 1):
+        ws_neg.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = w
+
+    wb.save(out_xlsx)
+    return {
+        "out_xlsx": out_xlsx,
+        "products_count": len(db_paths),
+        "total_keywords": total_keywords,
+        "negative_rules_count": len(neg_rows),
+    }

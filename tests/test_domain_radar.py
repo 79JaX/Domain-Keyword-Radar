@@ -509,6 +509,20 @@ class DomainRadarTests(unittest.TestCase):
                 self.assertEqual(pack["ad_groups_count"], 2)
                 self.assertTrue(os.path.exists(pack["keywords_build_csv"]))
                 self.assertTrue(os.path.exists(pack["rsa_assets_csv"]))
+
+                from domain_keyword_radar.sop_bridge import export_portfolio_build_workbook
+                xlsx_out = os.path.join(tmp, "portfolio_build.xlsx")
+                wb_res = export_portfolio_build_workbook([os.path.join(tmp, "sop.db")], xlsx_out)
+                self.assertEqual(wb_res["products_count"], 1)
+                self.assertEqual(wb_res["total_keywords"], 2)
+                self.assertTrue(os.path.exists(xlsx_out))
+
+                # Volume-verified keywords must be prioritized in fetch_frontier
+                pool.upsert_keyword("low no vol", "indoor_scan", "seed", "r-pack", gl="us")
+                pool.upsert_keyword("high vol kw", "indoor_scan", "seed", "r-pack", gl="us")
+                pool.update_metrics_if_present("high vol kw", 1200, 2_500_000)
+                top_f = pool.fetch_frontier(limit=2, gl="us")
+                self.assertEqual(top_f[0]["keyword_display"], "high vol kw")
             finally:
                 pool.close()
 

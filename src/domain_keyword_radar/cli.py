@@ -36,6 +36,7 @@ from .providers import load_api_key_from_env_file, load_env_dict, load_external_
 from .sop_bridge import (
     analyze_search_terms_for_sop,
     export_ads_build_pack,
+    export_portfolio_build_workbook,
     export_sop_negative_layers,
 )
 
@@ -546,6 +547,15 @@ def cmd_portfolio_report(args: argparse.Namespace) -> None:
     print(json.dumps({"portfolio_html": out, "databases": args.dbs}, ensure_ascii=False, indent=2))
 
 
+def cmd_portfolio_build_pack(args: argparse.Namespace) -> None:
+    res = export_portfolio_build_workbook(
+        db_paths=args.dbs,
+        out_xlsx=args.out,
+        daily_budget=args.daily_budget,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 def cmd_review_kw(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
@@ -916,13 +926,22 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
                 reverse=True,
             )[:top_n]
             for m in ranked_markets:
+                if gads_cfg is not None:
+                    gads_client = GoogleAdsKeywordClient(gads_cfg)
+                    sync_google_ads_ideas_to_pool(
+                        pool=pool,
+                        client=gads_client,
+                        gl=m["gl"],
+                        hl=m["hl"],
+                        page_url=args.doc if str(args.doc).startswith("http") else "",
+                    )
                 m_exp = run_expansion(
                     pool=pool,
                     api_key=api_key,
                     gl=m["gl"],
                     hl=m["hl"],
-                    rounds=2,
-                    max_calls=12,
+                    rounds=1,
+                    max_calls=6,
                     use_autocomplete=args.use_autocomplete,
                     delay_sec=args.delay,
                 )
@@ -1089,6 +1108,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument("--daily-budget", default="$10/day")
     p_pack.set_defaults(func=cmd_export_build_pack)
 
+    p_ppack = sub.add_parser(
+        "portfolio-build-pack",
+        help="Export a multi-product SOP-standard Google Ads Build Workbook (.xlsx) for any N products",
+    )
+    p_ppack.add_argument("--dbs", nargs="+", required=True)
+    p_ppack.add_argument("--out", required=True)
+    p_ppack.add_argument("--daily-budget", default="$10/day")
+    p_ppack.set_defaults(func=cmd_portfolio_build_pack)
+
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),
         ("run-doc", "End-to-end: Feishu/local doc -> Domain Model -> Real Google keywords -> Report", cmd_run_doc),
@@ -1107,9 +1135,9 @@ def build_parser() -> argparse.ArgumentParser:
             p_doc.add_argument("--out-dir", required=True)
             p_doc.add_argument("--env-file", default="serperkey.env")
             p_doc.add_argument("--api-key", default="")
-            p_doc.add_argument("--rounds", type=int, default=3)
-            p_doc.add_argument("--max-calls", type=int, default=40)
-            p_doc.add_argument("--top-markets", type=int, default=3)
+            p_doc.add_argument("--rounds", type=int, default=2)
+            p_doc.add_argument("--max-calls", type=int, default=15)
+            p_doc.add_argument("--top-markets", type=int, default=2)
             p_doc.add_argument("--use-autocomplete", action="store_true")
             p_doc.add_argument("--skip-markets", action="store_true")
             p_doc.add_argument("--skip-ads", action="store_true")

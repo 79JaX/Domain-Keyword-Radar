@@ -434,6 +434,8 @@ class DomainPool:
             FROM keywords
             WHERE state = 'DISCOVERED' {gl_clause}
             ORDER BY
+                CASE WHEN search_volume IS NOT NULL THEN 0 ELSE 1 END,
+                COALESCE(search_volume, 0) DESC,
                 CASE WHEN keyword_display LIKE '%?' THEN 1 ELSE 0 END,
                 LENGTH(keyword_display) ASC,
                 keyword_id ASC
