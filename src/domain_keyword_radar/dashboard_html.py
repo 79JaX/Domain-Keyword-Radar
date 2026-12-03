@@ -6,6 +6,12 @@ import html
 from collections import Counter, defaultdict
 from typing import Any
 
+from .dashboard_visuals import (
+    country_flag,
+    get_product_visual,
+    render_country_bar_svg,
+    render_pool_donut_svg,
+)
 from .evaluator import compute_keyword_priority, extract_competitor_stems, matches_competitor_brand
 from .market_probe import refresh_country_profiles_from_pool
 from .pools import DomainPool
@@ -177,7 +183,10 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 
     max_comp_hits = max((c["kw_count"] for c in competitors), default=1)
     comp_bars = "".join(
-        f"<div class='comp-row'><div class='comp-name'><code>{_esc(c['domain'])}</code></div>"
+        f"<div class='comp-row'>"
+        f"<div class='comp-name'>"
+        f"<img class='fav' src='https://www.google.com/s2/favicons?domain={_esc(c['domain'])}&sz=32' alt='' onerror=\"this.style.display='none'\">"
+        f"<code>{_esc(c['domain'])}</code></div>"
         f"<div class='bar-bg'><div class='bar-fill emerald' style='width:{round(c['kw_count']/max_comp_hits*100,1)}%'></div></div>"
         f"<div class='comp-stat'>{c['kw_count']} 词 / {c['hit_count']} 次</div></div>"
         for c in competitors[:12]
@@ -239,23 +248,31 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         tier_cls = "tier1" if "Tier 1" in c["tier"] else ("tier2" if "Tier 2" in c["tier"] else "tier3")
         score = float(c["market_score"])
         g_code = c["gl"].upper()
+        flag = country_flag(g_code)
         rec_kws = best_kws_by_gl.get(g_code, [])
         rec_html = (
-            "<div class='rec-box'><div class='rec-title'>推荐切入词</div><div class='rec-list'>"
-            + "".join(f"<span class='rec-pill'>{_esc(rk)}</span>" for rk in rec_kws)
+            "<div class='rec-box'><div class='rec-label'>推荐切入词（点击复制）</div><div class='rec-tags'>"
+            + "".join(
+                f"<span class='rec-pill' title='点击复制' onclick='copyPill(this)' data-copy='{_esc(rk.split('] ', 1)[-1])}'>{_esc(rk)}</span>"
+                for rk in rec_kws
+            )
             + "</div></div>"
             if rec_kws
             else ""
         )
         country_cards.append(
             f"<div class='mkt-card mkt-{tier_cls}'>"
-            f"<div class='mkt-head'><div><strong>{_esc(c['country_name'])}</strong> "
+            f"<div class='mkt-head'><div class='mkt-title'><span class='flag-icon'>{flag}</span><strong>{_esc(c['country_name'])}</strong> "
             f"<span class='pill'>{_esc(g_code)}/{_esc(c['hl'])}</span></div>"
             f"<span class='tier {tier_cls}'>{_esc(c['tier'])}</span></div>"
             f"<div class='score-row'><div class='bar-bg'><div class='bar-fill {tier_cls}' style='width:{min(100, score)}%'></div></div>"
             f"<span class='score-num'>{score:.1f}</span></div>"
-            f"<div class='mkt-metrics'>竞品命中: <b>{c['competitor_hits']}</b> · 本土下拉词: <b>{c['autocomplete_count']}</b> · 实时广告: <b>{c['ads_detected']}</b></div>"
-            f"<div class='muted'>{_esc(c['rationale'])}</div>"
+            f"<div class='mkt-stat-grid'>"
+            f"<div class='mkt-stat-box'><span>竞品命中</span><b>{c['competitor_hits']}</b></div>"
+            f"<div class='mkt-stat-box'><span>本土词深度</span><b>{c['autocomplete_count']}</b></div>"
+            f"<div class='mkt-stat-box'><span>实时广告位</span><b>{c['ads_detected']}</b></div>"
+            f"</div>"
+            f"<div class='muted mkt-rationale'>{_esc(c['rationale'])}</div>"
             f"{rec_html}"
             f"</div>"
         )
@@ -425,6 +442,37 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         else "当前库内尚未导入 Google Ads 搜索量（所有词均为 UNKNOWN），建议优先在 Tier 1 国家用小预算跑出第一批 Search Terms。"
     )
 
+    vis = get_product_visual(product_name)
+    country_bar_svg = render_country_bar_svg(countries)
+    pool_donut_svg = render_pool_donut_svg(state_counts, prio_counts, total_kw)
+    if vis["image_uri"]:
+        if vis["scene_uri"]:
+            hero_media_html = (
+                f"<div class='hero-media hero-layered' style='background-image:url(\"{vis['scene_uri']}\")'>"
+                f"<div class='hero-media-scrim'></div>"
+                f"<img class='hero-product-cutout' src='{vis['image_uri']}' alt='{_esc(product_name)}'>"
+                f"</div>"
+            )
+        else:
+            fit_cls = "hero-img-contain" if vis["image_fit"] == "contain" else "hero-img-cover"
+            hero_media_html = (
+                f"<div class='hero-media'>"
+                f"<img class='{fit_cls}' src='{vis['image_uri']}' alt='{_esc(product_name)}'>"
+                f"</div>"
+            )
+    else:
+        hero_media_html = (
+            f"<div class='hero-media hero-fallback' style='background:linear-gradient(135deg,{vis['accent_from']},{vis['accent_to']})'>"
+            f"<div class='hero-fallback-title'>{_esc(product_name)}</div>"
+            f"</div>"
+        )
+
+    hero_hist_chip = (
+        f"<span class='hero-chip chip-emerald'>🏆 历史实测 {hist_total_conv:.0f} 转化 · ${hist_total_cost:,.0f}</span>"
+        if hist_total_cost > 0
+        else f"<span class='hero-chip chip-indigo'>⚡ 门控状态: {_esc(latest_verdict)}</span>"
+    )
+
     html_doc = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -432,60 +480,123 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_esc(product_name)} — Domain Keyword Radar</title>
 <style>
-  :root {{ --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --indigo:#4f46e5; --sky:#0ea5e9; --emerald:#10b981; --amber:#f59e0b; --rose:#ef4444; }}
+  :root {{ --bg:#f4f6fb; --card:#ffffff; --border:#e5eaf2; --text:#0f172a; --muted:#64748b; --indigo:#4f46e5; --sky:#0ea5e9; --emerald:#10b981; --amber:#f59e0b; --rose:#ef4444; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }}
-  header {{ background:#ffffff; border-bottom:1px solid var(--border); padding:20px 32px; position:sticky; top:0; z-index:20; }}
-  .head-wrap {{ max-width:1320px; margin:0 auto; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }}
-  header h1 {{ margin:0; font-size:20px; font-weight:700; letter-spacing:-0.01em; }}
-  header p {{ margin:2px 0 0; color:var(--muted); font-size:13px; }}
-  .nav-tabs {{ display:flex; gap:6px; flex-wrap:wrap; }}
-  .tab {{ background:#f1f5f9; color:#334155; border:1px solid transparent; border-radius:8px; padding:8px 14px; cursor:pointer; font-size:13px; font-weight:600; transition:all .15s; }}
-  .tab:hover {{ background:#e2e8f0; }}
-  .tab.active {{ background:var(--indigo); color:#ffffff; }}
-  main {{ max-width:1320px; margin:24px auto; padding:0 24px 64px; }}
-  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; margin-bottom:22px; }}
-  .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; box-shadow:0 1px 2px rgba(15,23,42,.04); }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.55; -webkit-font-smoothing:antialiased; }}
+  header {{ background:rgba(255,255,255,.88); backdrop-filter:blur(12px); border-bottom:1px solid var(--border); padding:14px 28px; position:sticky; top:0; z-index:20; }}
+  .head-wrap {{ max-width:1360px; margin:0 auto; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }}
+  .head-brand {{ display:flex; align-items:center; gap:10px; }}
+  .head-dot {{ width:10px; height:10px; border-radius:999px; background:linear-gradient(135deg,{vis['accent_from']},{vis['accent_to']}); box-shadow:0 0 0 4px rgba(79,70,229,.12); }}
+  header h1 {{ margin:0; font-size:17px; font-weight:800; letter-spacing:-0.02em; }}
+  .nav-tabs {{ display:flex; gap:6px; flex-wrap:wrap; background:#f1f5f9; padding:4px; border-radius:11px; }}
+  .tab {{ background:transparent; color:#475569; border:none; border-radius:8px; padding:7px 14px; cursor:pointer; font-size:13px; font-weight:600; transition:all .15s; }}
+  .tab:hover {{ color:#0f172a; }}
+  .tab.active {{ background:#ffffff; color:var(--indigo); box-shadow:0 1px 3px rgba(15,23,42,.10); }}
+  main {{ max-width:1360px; margin:22px auto; padding:0 24px 64px; }}
+
+  /* Product Hero Showcase */
+  .hero-banner {{ display:grid; grid-template-columns:1.35fr 1fr; gap:24px; align-items:center; background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#1e1b4b 100%); color:#f8fafc; border-radius:20px; padding:26px 30px; margin-bottom:20px; box-shadow:0 14px 32px rgba(15,23,42,.12); position:relative; overflow:hidden; }}
+  .hero-banner::before {{ content:""; position:absolute; top:-80px; right:-60px; width:280px; height:280px; border-radius:50%; background:radial-gradient(circle, rgba(99,102,241,.28), transparent 70%); pointer-events:none; }}
+  .hero-cat {{ display:inline-flex; align-items:center; gap:6px; background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.16); color:#e0e7ff; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:600; margin-bottom:10px; }}
+  .hero-title {{ margin:0 0 8px; font-size:28px; font-weight:800; letter-spacing:-0.02em; color:#ffffff; }}
+  .hero-desc {{ margin:0 0 16px; color:#cbd5e1; font-size:13.5px; max-width:600px; line-height:1.6; }}
+  .hero-chips {{ display:flex; flex-wrap:wrap; gap:8px; }}
+  .hero-chip {{ display:inline-flex; align-items:center; gap:6px; padding:5px 12px; border-radius:999px; font-size:12px; font-weight:600; }}
+  .chip-emerald {{ background:rgba(16,185,129,.18); color:#6ee7b7; border:1px solid rgba(16,185,129,.35); }}
+  .chip-sky {{ background:rgba(14,165,233,.18); color:#7dd3fc; border:1px solid rgba(14,165,233,.35); }}
+  .chip-indigo {{ background:rgba(99,102,241,.22); color:#c7d2fe; border:1px solid rgba(129,140,248,.35); }}
+  .hero-media {{ position:relative; height:195px; border-radius:16px; overflow:hidden; background:#0b1120; border:1px solid rgba(255,255,255,.14); box-shadow:0 10px 24px rgba(0,0,0,.28); display:flex; align-items:center; justify-content:center; }}
+  .hero-layered {{ background-size:cover; background-position:center; }}
+  .hero-media-scrim {{ position:absolute; inset:0; background:linear-gradient(90deg,rgba(15,23,42,.55),rgba(15,23,42,.18)); }}
+  .hero-product-cutout {{ position:relative; z-index:2; height:86%; width:auto; object-fit:contain; filter:drop-shadow(0 12px 18px rgba(0,0,0,.45)); background:rgba(255,255,255,.92); padding:8px 16px; border-radius:14px; }}
+  .hero-img-cover {{ width:100%; height:100%; object-fit:cover; }}
+  .hero-img-contain {{ width:100%; height:100%; object-fit:contain; padding:12px; background:#ffffff; }}
+  .hero-fallback {{ display:flex; align-items:center; justify-content:center; }}
+  .hero-fallback-title {{ font-size:22px; font-weight:800; color:#fff; letter-spacing:-0.01em; }}
+  @media (max-width:860px) {{ .hero-banner {{ grid-template-columns:1fr; }} }}
+
+  /* KPI Cards */
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin-bottom:20px; }}
+  .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px 18px; box-shadow:0 2px 6px rgba(15,23,42,.03); transition:transform .14s, box-shadow .14s; }}
+  .kpi:hover {{ transform:translateY(-2px); box-shadow:0 8px 20px rgba(15,23,42,.06); }}
+  .kpi-top {{ display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }}
   .kpi .label {{ color:var(--muted); font-size:12px; font-weight:600; }}
-  .kpi .val {{ font-size:26px; font-weight:700; margin-top:6px; color:var(--text); font-variant-numeric:tabular-nums; }}
-  .kpi .sub {{ font-size:12px; color:var(--muted); margin-top:2px; }}
+  .kpi-ico {{ width:30px; height:30px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:14px; }}
+  .ico-indigo {{ background:#eef2ff; color:#4f46e5; }}
+  .ico-sky {{ background:#e0f2fe; color:#0284c7; }}
+  .ico-emerald {{ background:#dcfce7; color:#059669; }}
+  .ico-rose {{ background:#fee2e2; color:#dc2626; }}
+  .ico-amber {{ background:#fef3c7; color:#d97706; }}
+  .kpi .val {{ font-size:26px; font-weight:800; color:var(--text); font-variant-numeric:tabular-nums; letter-spacing:-0.02em; }}
+  .kpi .sub {{ font-size:12px; color:var(--muted); margin-top:4px; }}
+
+  /* Visual Charts */
   .panel {{ display:none; }}
   .panel.active {{ display:block; }}
-  .card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; margin-bottom:18px; box-shadow:0 1px 3px rgba(15,23,42,.04); }}
-  .card h2,.card h3 {{ margin:0 0 14px; font-size:16px; }}
-  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); gap:18px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:16px; padding:22px 24px; margin-bottom:18px; box-shadow:0 2px 8px rgba(15,23,42,.03); }}
+  .card-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px; flex-wrap:wrap; }}
+  .card h2,.card h3 {{ margin:0 0 14px; font-size:16px; font-weight:700; letter-spacing:-0.01em; }}
+  .card-head h2,.card-head h3 {{ margin:0; }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:18px; margin-bottom:18px; }}
+  .grid-2 > .card {{ margin-bottom:0; }}
   .grid-3 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }}
-  .mkt-card,.ad-card,.arch-item {{ border:1px solid var(--border); border-radius:12px; padding:16px 18px; background:#ffffff; box-shadow:0 1px 2px rgba(15,23,42,.03); transition:transform .12s, box-shadow .12s; }}
-  .mkt-card:hover {{ transform:translateY(-2px); box-shadow:0 6px 16px rgba(15,23,42,.06); }}
-  .mkt-tier1 {{ border-left:4px solid var(--emerald); background:linear-gradient(180deg,#f0fdf4 0%,#ffffff 42%); }}
-  .mkt-tier2 {{ border-left:4px solid var(--sky); background:linear-gradient(180deg,#f0f9ff 0%,#ffffff 42%); }}
+  .svg-chart {{ width:100%; height:auto; display:block; }}
+  .empty-chart {{ padding:28px; text-align:center; color:var(--muted); background:#f8fafc; border-radius:12px; font-size:13px; }}
+  .donut-wrap {{ display:flex; align-items:center; gap:22px; flex-wrap:wrap; }}
+  .donut-left {{ flex:0 0 auto; }}
+  .donut-right {{ flex:1; min-width:190px; display:flex; flex-direction:column; gap:8px; }}
+  .donut-leg-row {{ display:flex; align-items:center; gap:8px; font-size:13px; }}
+  .leg-dot {{ width:10px; height:10px; border-radius:3px; flex-shrink:0; }}
+  .leg-name {{ flex:1; color:#334155; font-weight:500; }}
+  .leg-val {{ font-variant-numeric:tabular-nums; color:#0f172a; }}
+  .prio-stack-wrap {{ margin-top:16px; padding-top:14px; border-top:1px dashed #e2e8f0; }}
+  .prio-stack-title {{ display:flex; justify-content:space-between; font-size:12px; font-weight:600; color:#475569; margin-bottom:8px; }}
+  .prio-stack-bar {{ display:flex; height:10px; border-radius:999px; overflow:hidden; background:#f1f5f9; gap:2px; }}
+  .prio-stack-tags {{ display:flex; flex-wrap:wrap; gap:12px; margin-top:8px; font-size:12px; color:#475569; }}
+  .prio-mini {{ display:inline-flex; align-items:center; gap:5px; }}
+  .prio-mini i {{ display:inline-block; width:8px; height:8px; border-radius:999px; }}
+
+  /* Country & Ad Cards */
+  .mkt-card,.ad-card,.arch-item {{ border:1px solid var(--border); border-radius:14px; padding:16px 18px; background:#ffffff; box-shadow:0 1px 3px rgba(15,23,42,.03); transition:transform .14s, box-shadow .14s; }}
+  .mkt-card:hover,.ad-card:hover {{ transform:translateY(-2px); box-shadow:0 8px 20px rgba(15,23,42,.07); }}
+  .mkt-tier1 {{ border-left:4px solid var(--emerald); background:linear-gradient(180deg,#f0fdf4 0%,#ffffff 38%); }}
+  .mkt-tier2 {{ border-left:4px solid var(--sky); background:linear-gradient(180deg,#f0f9ff 0%,#ffffff 38%); }}
   .mkt-tier3 {{ border-left:4px solid #cbd5e1; }}
   .mkt-head,.ad-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }}
   .mkt-title {{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:15px; }}
-  .score-row {{ display:flex; align-items:center; gap:10px; margin:8px 0 10px; }}
+  .flag-icon {{ font-size:18px; line-height:1; }}
+  .score-row {{ display:flex; align-items:center; gap:10px; margin:6px 0 12px; }}
   .bar-bg {{ flex:1; height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden; }}
   .bar-fill {{ height:100%; background:linear-gradient(90deg,var(--indigo),var(--sky)); border-radius:999px; }}
   .bar-fill.tier1 {{ background:linear-gradient(90deg,#059669,#34d399); }}
   .bar-fill.tier2 {{ background:linear-gradient(90deg,#0284c7,#38bdf8); }}
   .bar-fill.tier3 {{ background:#94a3b8; }}
   .bar-fill.emerald {{ background:linear-gradient(90deg,#059669,#34d399); }}
-  .score-num {{ font-weight:700; font-size:14px; color:var(--text); width:38px; text-align:right; }}
-  .mkt-metrics {{ font-size:12px; color:#475569; margin-bottom:10px; line-height:1.5; }}
+  .score-num {{ font-weight:800; font-size:15px; color:var(--text); width:38px; text-align:right; font-variant-numeric:tabular-nums; }}
+  .mkt-stat-grid {{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; }}
+  .mkt-stat-box {{ background:#f8fafc; border:1px solid #edf2f7; border-radius:9px; padding:6px 8px; text-align:center; }}
+  .mkt-stat-box span {{ display:block; font-size:11px; color:var(--muted); }}
+  .mkt-stat-box b {{ font-size:14px; color:#0f172a; font-variant-numeric:tabular-nums; }}
+  .mkt-rationale {{ font-size:12px; line-height:1.5; }}
   .tier {{ white-space:nowrap; flex-shrink:0; padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; }}
   .tier1 {{ background:#dcfce7; color:#15803d; }}
   .tier2 {{ background:#e0f2fe; color:#0369a1; }}
   .tier3 {{ background:#f1f5f9; color:#475569; }}
-  .rec-box {{ margin-top:8px; padding-top:10px; border-top:1px dashed #e2e8f0; }}
-  .rec-label {{ font-size:11px; font-weight:700; color:var(--muted); margin-bottom:6px; text-transform:uppercase; letter-spacing:.03em; }}
+  .rec-box {{ margin-top:10px; padding-top:10px; border-top:1px dashed #e2e8f0; }}
+  .rec-label {{ font-size:11px; font-weight:700; color:var(--muted); margin-bottom:6px; letter-spacing:.02em; }}
   .rec-tags {{ display:flex; flex-wrap:wrap; gap:6px; }}
-  .rec-pill {{ display:inline-block; background:#f8fafc; border:1px solid #e2e8f0; color:#1e293b; padding:3px 9px; border-radius:7px; font-size:12px; font-weight:500; }}
+  .rec-pill {{ display:inline-block; background:#f8fafc; border:1px solid #e2e8f0; color:#1e293b; padding:3px 9px; border-radius:7px; font-size:12px; font-weight:500; cursor:pointer; transition:all .12s; }}
+  .rec-pill:hover {{ background:#eef2ff; border-color:#a5b4fc; color:#3730a3; }}
   .arch-title {{ font-weight:700; font-size:14px; margin-bottom:4px; color:var(--text); }}
   .arch-out {{ font-size:12px; color:var(--indigo); font-weight:600; margin-top:4px; }}
-  .comp-row {{ display:grid; grid-template-columns:150px 1fr 110px; align-items:center; gap:12px; margin-bottom:10px; font-size:13px; }}
-  .comp-stat {{ text-align:right; color:var(--muted); font-size:12px; }}
+  .comp-row {{ display:grid; grid-template-columns:175px 1fr 110px; align-items:center; gap:12px; margin-bottom:10px; font-size:13px; }}
+  .comp-name {{ display:flex; align-items:center; gap:7px; overflow:hidden; }}
+  .fav {{ width:16px; height:16px; border-radius:4px; flex-shrink:0; }}
+  .comp-stat {{ text-align:right; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }}
   table {{ width:100%; border-collapse:collapse; font-size:13px; }}
-  th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:top; }}
-  th {{ color:var(--muted); font-weight:600; font-size:12px; background:#f8fafc; }}
+  th,td {{ text-align:left; padding:11px 9px; border-bottom:1px solid var(--border); vertical-align:top; }}
+  th {{ color:var(--muted); font-weight:700; font-size:12px; background:#f8fafc; position:sticky; top:60px; z-index:5; }}
+  tbody tr:hover {{ background:#f8fafc; }}
   td.num {{ font-variant-numeric:tabular-nums; white-space:nowrap; }}
   code {{ background:#f1f5f9; color:#3730a3; padding:2px 6px; border-radius:5px; font-size:12px; }}
   a {{ color:var(--indigo); text-decoration:none; }}
@@ -509,41 +620,95 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .prio-P2 {{ background:#e2e8f0; color:#334155; }}
   .prio-DROP {{ background:#fee2e2; color:#b91c1c; }}
   .filters {{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }}
-  input,select {{ background:#fff; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:13px; }}
-  textarea {{ width:100%; min-height:95px; border:1px solid var(--border); border-radius:8px; padding:10px; font-family:monospace; font-size:12px; background:#f8fafc; }}
-  .copy-btn {{ background:#eef2ff; color:var(--indigo); border:1px solid #c7d2fe; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; cursor:pointer; }}
+  input,select {{ background:#fff; color:var(--text); border:1px solid var(--border); border-radius:9px; padding:8px 12px; font-size:13px; }}
+  textarea {{ width:100%; min-height:95px; border:1px solid var(--border); border-radius:10px; padding:12px; font-family:monospace; font-size:12px; background:#f8fafc; }}
+  .copy-btn {{ background:#eef2ff; color:var(--indigo); border:1px solid #c7d2fe; border-radius:8px; padding:5px 12px; font-size:12px; font-weight:600; cursor:pointer; transition:all .12s; }}
   .copy-btn:hover {{ background:#e0e7ff; }}
+  .ad-card ul {{ margin:10px 0 0; padding-left:18px; display:flex; flex-direction:column; gap:6px; }}
 </style>
 </head>
 <body>
 <header>
   <div class="head-wrap">
-    <div>
+    <div class="head-brand">
+      <span class="head-dot"></span>
       <h1>{_esc(product_name)}</h1>
-      <p>Domain Keyword Radar · 国家推荐 · 产品领域模型 · 真实检索证据 · 投放策略</p>
     </div>
     <div class="nav-tabs">
-      <button class="tab active" onclick="showTab('markets', this)">1. 推荐投放国家</button>
+      <button class="tab active" onclick="showTab('markets', this)">1. 市场总览与国家矩阵</button>
       <button class="tab" onclick="showTab('model', this)">2. 产品领域模型</button>
       <button class="tab" onclick="showTab('kw', this)">3. 关键词与证据链</button>
-      <button class="tab" onclick="showTab('ads', this)">4. 实际投放推荐</button>
+      <button class="tab" onclick="showTab('ads', this)">4. 实际投放词包</button>
       <button class="tab" onclick="showTab('strategy', this)">5. Google 投放策略</button>
     </div>
   </div>
 </header>
 
 <main>
+  <section class="hero-banner">
+    <div>
+      <div class="hero-cat">{_esc(vis['category'])}</div>
+      <h2 class="hero-title">{_esc(product_name)}</h2>
+      <p class="hero-desc">{_esc(vis['tagline'])}</p>
+      <div class="hero-chips">
+        <span class="hero-chip chip-sky">🎯 Tier 1 主投: {_esc(tier1_list)}</span>
+        <span class="hero-chip chip-indigo">📊 有效可投: {state_counts.get('HIGH_FIT', 0) + state_counts.get('MEDIUM_FIT', 0)} / {total_kw} 词</span>
+        {hero_hist_chip}
+      </div>
+    </div>
+    {hero_media_html}
+  </section>
+
   <section class="kpis">
-    <div class="kpi"><div class="label">覆盖国家 / 市场</div><div class="val">{len(countries) or len(country_codes)}</div><div class="sub">{_esc(', '.join(country_codes))}</div></div>
-    <div class="kpi"><div class="label">真实检索词总数</div><div class="val">{total_kw}</div><div class="sub">证据完整率 {with_ev}/{total_kw}</div></div>
-    <div class="kpi"><div class="label">推荐主投词 (已验证)</div><div class="val" style="color:var(--emerald)">{state_counts.get('HIGH_FIT', 0)}</div><div class="sub">历史出单词 {hist_conv_kws} · 建议测试 {state_counts.get('MEDIUM_FIT', 0)}</div></div>
-    <div class="kpi"><div class="label">已拦截止损废词</div><div class="val" style="color:var(--rose)">{state_counts.get('REJECTED', 0)}</div><div class="sub">沉淀否定规则 {len(rules)} 条</div></div>
-    <div class="kpi"><div class="label">历史实战转化 / 花费</div><div class="val" style="font-size:18px;color:var(--indigo)">{f'{hist_total_conv:.0f} 转化 / ${hist_total_cost:,.0f}' if hist_total_cost > 0 else _esc(latest_verdict)}</div><div class="sub">迭代轮次 {len(runs)} 次</div></div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="label">覆盖国家 / 市场</span><span class="kpi-ico ico-sky">🌍</span></div>
+      <div class="val">{len(countries) or len(country_codes)}</div>
+      <div class="sub">{_esc(', '.join(country_codes))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="label">真实检索词总数</span><span class="kpi-ico ico-indigo">🔍</span></div>
+      <div class="val">{total_kw}</div>
+      <div class="sub">证据完整率 {with_ev}/{total_kw}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="label">推荐主投词 (已验证)</span><span class="kpi-ico ico-emerald">🎯</span></div>
+      <div class="val" style="color:var(--emerald)">{state_counts.get('HIGH_FIT', 0)}</div>
+      <div class="sub">历史出单词 {hist_conv_kws} · 建议测试 {state_counts.get('MEDIUM_FIT', 0)}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="label">已拦截止损废词</span><span class="kpi-ico ico-rose">🛡️</span></div>
+      <div class="val" style="color:var(--rose)">{state_counts.get('REJECTED', 0)}</div>
+      <div class="sub">沉淀否定规则 {len(rules)} 条</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="label">历史实战转化 / 花费</span><span class="kpi-ico ico-amber">⚡</span></div>
+      <div class="val" style="font-size:20px;color:var(--indigo)">{f'{hist_total_conv:.0f} 转化 / ${hist_total_cost:,.0f}' if hist_total_cost > 0 else _esc(latest_verdict)}</div>
+      <div class="sub">迭代轮次 {len(runs)} 次</div>
+    </div>
   </section>
 
   <section id="tab-markets" class="panel active">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>国家投放潜力评分对比</h2>
+          <span class="pill">满分 100 · 动态加权</span>
+        </div>
+        {country_bar_svg}
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>词池健康度与优先级结构</h2>
+          <span class="pill">共 {total_kw} 词</span>
+        </div>
+        {pool_donut_svg}
+      </div>
+    </div>
     <div class="card">
-      <h2>推荐投放国家矩阵（基于实时 Google SERP 竞品密度 + 本土 Autocomplete 深度 + 广告竞争度）</h2>
+      <div class="card-head">
+        <h2>推荐投放国家矩阵（SERP 竞品密度 + 本土词深度 + 广告竞争度）</h2>
+        <span class="muted">按综合潜力分降序排列</span>
+      </div>
       <div class="grid-3">{''.join(country_cards) or '<p class="muted">尚未运行多国家探测，请运行 probe-markets。</p>'}</div>
     </div>
   </section>
@@ -693,8 +858,24 @@ filterRows();
 function copyText(btn) {{
   navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(() => {{
     const old = btn.innerText;
-    btn.innerText = '已复制';
+    btn.innerText = '已复制 ✓';
     setTimeout(() => btn.innerText = old, 1200);
+  }});
+}}
+function copyPill(el) {{
+  const text = el.getAttribute('data-copy') || el.innerText;
+  navigator.clipboard.writeText(text).then(() => {{
+    const old = el.innerText;
+    el.innerText = '✓ 已复制';
+    el.style.background = '#dcfce7';
+    el.style.borderColor = '#86efac';
+    el.style.color = '#15803d';
+    setTimeout(() => {{
+      el.innerText = old;
+      el.style.background = '';
+      el.style.borderColor = '';
+      el.style.color = '';
+    }}, 1000);
   }});
 }}
 </script>
@@ -711,7 +892,7 @@ def generate_portfolio_dashboard(db_paths: list[str], out_path: str) -> str:
     import os
     import tempfile
 
-    sections: list[tuple[str, str, int, int, int]] = []
+    sections: list[tuple[str, str, int, int, int, str]] = []
     with tempfile.TemporaryDirectory() as tmp:
         for idx, db_path in enumerate(db_paths):
             if not os.path.exists(db_path):
@@ -722,28 +903,34 @@ def generate_portfolio_dashboard(db_paths: list[str], out_path: str) -> str:
                 kws = pool.list_keywords()
                 high_cnt = sum(1 for k in kws if k["state"] == "HIGH_FIT")
                 mkt_cnt = len(pool.list_country_profiles())
+                vis = get_product_visual(name)
                 single_html = os.path.join(tmp, f"p_{idx}.html")
                 generate_html_dashboard(pool, single_html)
                 with open(single_html, "r", encoding="utf-8") as f:
                     raw = f.read()
-                sections.append((name, raw, len(kws), high_cnt, mkt_cnt))
+                sections.append((name, raw, len(kws), high_cnt, mkt_cnt, vis.get("image_uri", "")))
             finally:
                 pool.close()
 
     if not sections:
         raise SystemExit("No valid databases provided for portfolio dashboard.")
 
-    buttons = []
     cards = []
     frames = []
-    for idx, (name, raw_html, total_kw, high_cnt, mkt_cnt) in enumerate(sections):
+    for idx, (name, raw_html, total_kw, high_cnt, mkt_cnt, thumb_uri) in enumerate(sections):
         active = "active" if idx == 0 else ""
-        buttons.append(
-            f"<button class='p-btn {active}' onclick='switchProduct({idx}, this)'>{_esc(name)}</button>"
+        thumb_html = (
+            f"<img class='p-thumb' src='{thumb_uri}' alt='{_esc(name)}'>"
+            if thumb_uri
+            else "<div class='p-thumb p-thumb-fallback'>📊</div>"
         )
         cards.append(
-            f"<div class='p-stat'><strong>{_esc(name)}</strong>"
-            f"<div class='muted'>词数 {total_kw} · HIGH_FIT {high_cnt} · 探测国家 {mkt_cnt}</div></div>"
+            f"<button class='p-card {active}' onclick='switchProduct({idx}, this)'>"
+            f"{thumb_html}"
+            f"<div class='p-info'>"
+            f"<div class='p-name'>{_esc(name)}</div>"
+            f"<div class='p-meta'><span>主投 <b>{high_cnt}</b></span> · <span>总词 {total_kw}</span> · <span>{mkt_cnt} 国</span></div>"
+            f"</div></button>"
         )
         srcdoc = html.escape(raw_html, quote=True)
         disp = "block" if idx == 0 else "none"
@@ -756,31 +943,43 @@ def generate_portfolio_dashboard(db_paths: list[str], out_path: str) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Domain Keyword Radar — 多产品统一看板</title>
+<title>Domain Keyword Radar — 多产品增长总控台</title>
 <style>
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:#0f172a; color:#e2e8f0; display:flex; flex-direction:column; height:100vh; }}
-  .topbar {{ background:#0f172a; border-bottom:1px solid #334155; padding:12px 20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }}
-  .brand {{ font-weight:700; font-size:16px; color:#f8fafc; }}
-  .p-tabs {{ display:flex; gap:8px; flex-wrap:wrap; }}
-  .p-btn {{ background:#1e293b; color:#cbd5e1; border:1px solid #334155; border-radius:8px; padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; }}
-  .p-btn.active {{ background:#4f46e5; color:#fff; border-color:#4f46e5; }}
-  .summary-bar {{ background:#111827; border-bottom:1px solid #1f2937; padding:8px 20px; display:flex; gap:18px; flex-wrap:wrap; font-size:12px; }}
-  .p-stat .muted {{ color:#94a3b8; }}
-  .p-frame {{ flex:1; width:100%; border:none; background:#f8fafc; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:#0b1120; color:#e2e8f0; display:flex; flex-direction:column; height:100vh; }}
+  .topbar {{ background:linear-gradient(90deg,#0f172a 0%,#1e1b4b 50%,#0f172a 100%); border-bottom:1px solid rgba(148,163,184,.18); padding:10px 20px; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }}
+  .brand-wrap {{ display:flex; align-items:center; gap:10px; flex-shrink:0; }}
+  .brand-logo {{ width:32px; height:32px; border-radius:9px; background:linear-gradient(135deg,#6366f1,#06b6d4); display:flex; align-items:center; justify-content:center; font-size:16px; box-shadow:0 4px 12px rgba(99,102,241,.4); }}
+  .brand {{ font-weight:800; font-size:15px; color:#f8fafc; letter-spacing:-0.01em; }}
+  .brand-sub {{ font-size:11px; color:#94a3b8; }}
+  .p-switcher {{ display:flex; gap:10px; flex-wrap:wrap; flex:1; justify-content:flex-end; }}
+  .p-card {{ display:flex; align-items:center; gap:10px; background:rgba(30,41,59,.78); color:#cbd5e1; border:1px solid rgba(148,163,184,.2); border-radius:12px; padding:6px 12px 6px 7px; cursor:pointer; text-align:left; transition:all .15s; }}
+  .p-card:hover {{ background:rgba(51,65,85,.85); border-color:rgba(148,163,184,.4); transform:translateY(-1px); }}
+  .p-card.active {{ background:linear-gradient(135deg,rgba(79,70,229,.95),rgba(14,165,233,.88)); color:#ffffff; border-color:rgba(165,180,252,.7); box-shadow:0 4px 14px rgba(79,70,229,.42); }}
+  .p-thumb {{ width:38px; height:38px; border-radius:8px; object-fit:cover; background:#ffffff; flex-shrink:0; border:1px solid rgba(255,255,255,.2); }}
+  .p-thumb-fallback {{ display:flex; align-items:center; justify-content:center; font-size:18px; background:#1e293b; }}
+  .p-name {{ font-size:12.5px; font-weight:700; line-height:1.25; white-space:nowrap; }}
+  .p-meta {{ font-size:11px; opacity:.82; margin-top:2px; white-space:nowrap; }}
+  .p-card.active .p-meta {{ color:#e0f2fe; opacity:1; }}
+  .p-frame {{ flex:1; width:100%; border:none; background:#f4f6fb; }}
 </style>
 </head>
 <body>
   <div class="topbar">
-    <div class="brand">Domain Keyword Radar · 多产品总控台</div>
-    <div class="p-tabs">{''.join(buttons)}</div>
+    <div class="brand-wrap">
+      <div class="brand-logo">📡</div>
+      <div>
+        <div class="brand">Domain Keyword Radar</div>
+        <div class="brand-sub">Google Ads 选词与增长总控台</div>
+      </div>
+    </div>
+    <div class="p-switcher">{''.join(cards)}</div>
   </div>
-  <div class="summary-bar">{''.join(cards)}</div>
   {''.join(frames)}
 <script>
 function switchProduct(idx, btn) {{
   document.querySelectorAll('.p-frame').forEach(f => f.style.display = 'none');
-  document.querySelectorAll('.p-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.p-card').forEach(b => b.classList.remove('active'));
   document.getElementById('pframe-' + idx).style.display = 'block';
   btn.classList.add('active');
 }}
