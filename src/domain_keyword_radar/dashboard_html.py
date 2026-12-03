@@ -252,7 +252,18 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
             f"</div>"
         )
 
+    STATE_LABELS = {
+        "HIGH_FIT": "推荐主投",
+        "MEDIUM_FIT": "建议测试",
+        "DISCOVERED": "待筛选",
+        "DRIFT_RISK": "高危跑偏",
+        "REJECTED": "已拦截止损",
+    }
+
     kw_table_rows = []
+    hist_total_cost = 0.0
+    hist_total_conv = 0.0
+    hist_conv_kws = 0
     for _score, prio, round_num, k, ad_evs, org_evs in enriched_rows:
         ad_html = (
             "".join(
@@ -261,7 +272,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
                 for e in ad_evs[:3]
             )
             if ad_evs
-            else "<span class='muted'>无广告 / 未返回</span>"
+            else "<span class='muted'>暂无广告</span>"
         )
 
         org_parts = [f"<span class='pill'>{_esc(k['source_type'])}</span>"]
@@ -275,20 +286,51 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
                 f"<a href='{_esc(ev['url'])}' target='_blank' rel='noopener'>{_esc((ev['title'] or ev['url'])[:48])}</a></div>"
             )
 
-        vol = "UNKNOWN" if k["search_volume"] is None else str(k["search_volume"])
-        cpc = "UNKNOWN" if k["cpc_micros"] is None else f"${k['cpc_micros']/1_000_000:.2f}"
+        vol_num = k["search_volume"]
+        vol_str = "<10 / 待定" if vol_num is None else f"{vol_num:,}"
+        low_cpc = k.get("low_cpc_micros")
+        high_cpc = k["cpc_micros"]
+        if low_cpc is not None and high_cpc is not None and low_cpc != high_cpc:
+            cpc_str = f"${low_cpc/1_000_000:.2f} ~ ${high_cpc/1_000_000:.2f}"
+        elif high_cpc is not None:
+            cpc_str = f"${high_cpc/1_000_000:.2f}"
+        else:
+            cpc_str = "待定"
+
+        comp_idx = k.get("competition_index")
+        comp_str = f"<div class='muted'>竞争指数: {comp_idx}/100</div>" if comp_idx is not None else ""
+
+        h_clicks = k.get("hist_clicks") or 0
+        h_cost = (k.get("hist_cost_micros") or 0) / 1_000_000
+        h_conv = float(k.get("hist_conversions") or 0.0)
+        hist_total_cost += h_cost
+        hist_total_conv += h_conv
+        if h_conv > 0:
+            hist_conv_kws += 1
+        hist_html = ""
+        if h_clicks > 0 or h_cost > 0:
+            cpl_str = f" · CPL ${h_cost/h_conv:.1f}" if h_conv > 0 else " · 0转化"
+            hist_cls = "comp" if h_conv > 0 else "noise"
+            hist_html = (
+                f"<div style='margin-top:4px'><span class='badge {hist_cls}'>"
+                f"历史: {h_clicks}点击 · ${h_cost:.1f} · {h_conv:.0f}转化{cpl_str}</span></div>"
+            )
+
+        state_label = "🏆 历史已出单" if h_conv > 0 else STATE_LABELS.get(k["state"], k["state"])
         rule_html = f"<div class='muted'>{_esc(k['rule_code'])}</div>" if k["rule_code"] else ""
         has_ad_flag = "1" if ad_evs else "0"
+        is_actionable = "1" if (k["state"] in ("HIGH_FIT", "MEDIUM_FIT") or h_clicks > 0) else "0"
         kw_table_rows.append(
             f"<tr data-state='{_esc(k['state'])}' data-gl='{_esc(k['gl'].upper())}' "
-            f"data-round='{round_num}' data-has-ad='{has_ad_flag}' data-prio='{_esc(prio)}'>"
+            f"data-round='{round_num}' data-has-ad='{has_ad_flag}' data-prio='{_esc(prio)}' "
+            f"data-actionable='{is_actionable}'>"
             f"<td><span class='prio prio-{_esc(prio)}'>{_esc(prio)}</span></td>"
-            f"<td><strong>{_esc(k['keyword_display'])}</strong></td>"
+            f"<td><strong>{_esc(k['keyword_display'])}</strong>{hist_html}</td>"
             f"<td><span class='pill'>R{round_num}</span> <span class='pill'>{_esc(k['gl'].upper())}</span></td>"
-            f"<td><span class='state state-{_esc(k['state'])}'>{_esc(k['state'])}</span>{rule_html}</td>"
+            f"<td><span class='state state-{_esc(k['state'])}'>{_esc(state_label)}</span>{rule_html}</td>"
             f"<td>{ad_html}</td>"
             f"<td>{''.join(org_parts)}</td>"
-            f"<td class='num'>{vol} / {cpc}</td>"
+            f"<td class='num'><b>{vol_str}</b> / {cpc_str}{comp_str}</td>"
             f"</tr>"
         )
 
@@ -474,9 +516,9 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   <section class="kpis">
     <div class="kpi"><div class="label">覆盖国家 / 市场</div><div class="val">{len(countries) or len(country_codes)}</div><div class="sub">{_esc(', '.join(country_codes))}</div></div>
     <div class="kpi"><div class="label">真实检索词总数</div><div class="val">{total_kw}</div><div class="sub">证据完整率 {with_ev}/{total_kw}</div></div>
-    <div class="kpi"><div class="label">HIGH_FIT (真竞品验证)</div><div class="val" style="color:var(--emerald)">{state_counts.get('HIGH_FIT', 0)}</div><div class="sub">已匹配同赛道竞品</div></div>
-    <div class="kpi"><div class="label">Fail-Closed 拦截</div><div class="val" style="color:var(--rose)">{state_counts.get('REJECTED', 0)}</div><div class="sub">噪音规则 {len(rules)} 条</div></div>
-    <div class="kpi"><div class="label">最新门控结论</div><div class="val" style="font-size:16px;color:var(--indigo)">{_esc(latest_verdict)}</div><div class="sub">迭代轮次 {len(runs)} 次</div></div>
+    <div class="kpi"><div class="label">推荐主投词 (已验证)</div><div class="val" style="color:var(--emerald)">{state_counts.get('HIGH_FIT', 0)}</div><div class="sub">历史出单词 {hist_conv_kws} · 建议测试 {state_counts.get('MEDIUM_FIT', 0)}</div></div>
+    <div class="kpi"><div class="label">已拦截止损废词</div><div class="val" style="color:var(--rose)">{state_counts.get('REJECTED', 0)}</div><div class="sub">沉淀否定规则 {len(rules)} 条</div></div>
+    <div class="kpi"><div class="label">历史实战转化 / 花费</div><div class="val" style="font-size:18px;color:var(--indigo)">{f'{hist_total_conv:.0f} 转化 / ${hist_total_cost:,.0f}' if hist_total_cost > 0 else _esc(latest_verdict)}</div><div class="sub">迭代轮次 {len(runs)} 次</div></div>
   </section>
 
   <section id="tab-markets" class="panel active">
@@ -551,11 +593,15 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       </select>
       <select id="sFilter" onchange="filterRows()">
         <option value="">全部状态</option>
-        <option value="HIGH_FIT">HIGH_FIT (命中竞品)</option>
-        <option value="MEDIUM_FIT">MEDIUM_FIT (待观察)</option>
-        <option value="DISCOVERED">DISCOVERED (新扩出)</option>
-        <option value="DRIFT_RISK">DRIFT_RISK (跑偏)</option>
-        <option value="REJECTED">REJECTED (已拦截)</option>
+        <option value="HIGH_FIT">推荐主投 / 历史出单</option>
+        <option value="MEDIUM_FIT">建议测试</option>
+        <option value="DISCOVERED">待筛选</option>
+        <option value="DRIFT_RISK">高危跑偏</option>
+        <option value="REJECTED">已拦截止损</option>
+      </select>
+      <select id="vFilter" onchange="filterRows()">
+        <option value="1" selected>仅看有效可投词 (默认)</option>
+        <option value="">查看全量词库 (含已拦截)</option>
       </select>
     </div>
     <table id="kwTable">
@@ -611,6 +657,7 @@ function filterRows() {{
   const r = document.getElementById('rFilter').value;
   const ad = document.getElementById('adFilter').value;
   const s = document.getElementById('sFilter').value;
+  const v = document.getElementById('vFilter').value;
   document.querySelectorAll('#kwTable tbody tr').forEach(tr => {{
     const text = tr.innerText.toLowerCase();
     const pr = tr.getAttribute('data-prio');
@@ -618,9 +665,11 @@ function filterRows() {{
     const rd = tr.getAttribute('data-round');
     const hasAd = tr.getAttribute('data-has-ad');
     const st = tr.getAttribute('data-state');
-    tr.style.display = ((!q || text.includes(q)) && (!p || pr === p) && (!g || gl === g) && (!r || rd === r) && (!ad || hasAd === ad) && (!s || st === s)) ? '' : 'none';
+    const act = tr.getAttribute('data-actionable');
+    tr.style.display = ((!q || text.includes(q)) && (!p || pr === p) && (!g || gl === g) && (!r || rd === r) && (!ad || hasAd === ad) && (!s || st === s) && (!v || act === v)) ? '' : 'none';
   }});
 }}
+filterRows();
 function copyText(btn) {{
   navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(() => {{
     const old = btn.innerText;

@@ -286,26 +286,36 @@ class GoogleAdsKeywordClient:
 
     def fetch_search_terms(self, date_range: str = "LAST_30_DAYS") -> list[dict[str, Any]]:
         """Pull live Search Terms Report via GAQL for post-launch feedback loop."""
+        return self.fetch_search_terms_where(f"segments.date DURING {date_range}")
+
+    def fetch_search_terms_where(
+        self,
+        where_clause: str,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Pull live Search Terms Report with custom WHERE clause (e.g. BETWEEN dates & campaign filter)."""
         url = (
             f"https://googleads.googleapis.com/{self.config.api_version}"
             f"/customers/{self.config.customer_id}/googleAds:search"
         )
         query = (
-            "SELECT search_term_view.search_term, metrics.impressions, metrics.clicks, "
+            "SELECT campaign.name, search_term_view.search_term, metrics.impressions, metrics.clicks, "
             "metrics.cost_micros, metrics.conversions "
-            f"FROM search_term_view WHERE segments.date DURING {date_range} "
-            "ORDER BY metrics.cost_micros DESC LIMIT 500"
+            f"FROM search_term_view WHERE {where_clause} "
+            f"ORDER BY metrics.cost_micros DESC LIMIT {int(limit)}"
         )
         raw = self._post_json(url, {"query": query})
         rows: list[dict[str, Any]] = []
         for item in raw.get("results", []):
             stv = item.get("searchTermView") or {}
+            camp = item.get("campaign") or {}
             m = item.get("metrics") or {}
             term = (stv.get("searchTerm") or "").strip()
             if not term:
                 continue
             rows.append(
                 {
+                    "campaign_name": str(camp.get("name") or ""),
                     "search_term": term,
                     "impressions": _parse_int_or_none(m.get("impressions")) or 0,
                     "clicks": _parse_int_or_none(m.get("clicks")) or 0,
@@ -314,6 +324,56 @@ class GoogleAdsKeywordClient:
                 }
             )
         return rows
+
+    def generate_keyword_historical_metrics(
+        self,
+        keywords: list[str],
+        gl: str = "us",
+        hl: str = "en",
+    ) -> list[dict[str, Any]]:
+        """Batch-fetch exact historical volume, low/high CPC, and competition index (1 QPS throttled)."""
+        clean_kws = [k.strip() for k in keywords if k and k.strip()]
+        if not clean_kws:
+            return []
+        norm_gl = normalize_gl(gl)
+        geo = GOOGLE_ADS_GEO_CONSTANTS.get(norm_gl)
+        lang = GOOGLE_ADS_LANG_CONSTANTS.get(hl.lower(), GOOGLE_ADS_LANG_CONSTANTS["en"])
+        url = (
+            f"https://googleads.googleapis.com/{self.config.api_version}"
+            f"/customers/{self.config.customer_id}:generateKeywordHistoricalMetrics"
+        )
+        out: list[dict[str, Any]] = []
+        for i in range(0, len(clean_kws), 500):
+            batch = clean_kws[i : i + 500]
+            self._wait_for_qps()
+            body: dict[str, Any] = {
+                "keywords": batch,
+                "language": lang,
+                "keywordPlanNetwork": "GOOGLE_SEARCH",
+            }
+            if geo:
+                body["geoTargetConstants"] = [geo]
+            raw = self._post_json(url, body)
+            for item in raw.get("results", []):
+                text = (item.get("text") or "").strip()
+                if not text:
+                    continue
+                metrics = item.get("keywordMetrics") or {}
+                vol = _parse_int_or_none(metrics.get("avgMonthlySearches"))
+                low_cpc = _parse_int_or_none(metrics.get("lowTopOfPageBidMicros"))
+                high_cpc = _parse_int_or_none(metrics.get("highTopOfPageBidMicros"))
+                out.append(
+                    {
+                        "keyword": text,
+                        "search_volume": vol,
+                        "cpc_micros": high_cpc if high_cpc is not None else low_cpc,
+                        "low_cpc_micros": low_cpc,
+                        "high_cpc_micros": high_cpc,
+                        "competition": str(metrics.get("competition") or "UNSPECIFIED"),
+                        "competition_index": _parse_int_or_none(metrics.get("competitionIndex")),
+                    }
+                )
+        return out
 
 
 def sync_google_ads_ideas_to_pool(
@@ -355,7 +415,12 @@ def sync_google_ads_ideas_to_pool(
         kw = idea["keyword"]
         vol = idea["search_volume"]
         cpc = idea["cpc_micros"]
-        if pool.update_metrics_if_present(kw, vol, cpc):
+        low_cpc = idea.get("low_cpc_micros")
+        comp = str(idea.get("competition") or "")
+        comp_idx = idea.get("competition_index")
+        if pool.update_metrics_if_present(
+            kw, vol, cpc, gl=norm_gl, low_cpc_micros=low_cpc, competition=comp, competition_index=comp_idx
+        ):
             hydrated += 1
 
         neg = match_negative_rule(kw, negative_rules)
@@ -394,7 +459,15 @@ def sync_google_ads_ideas_to_pool(
         )
         if is_new:
             discovered += 1
-        pool.update_metrics_if_present(kw, vol, cpc)
+        pool.update_metrics_if_present(
+            kw,
+            vol,
+            cpc,
+            gl=norm_gl,
+            low_cpc_micros=low_cpc,
+            competition=comp,
+            competition_index=comp_idx,
+        )
 
     pool.finish_run(
         run_id=run_id,
@@ -412,4 +485,127 @@ def sync_google_ads_ideas_to_pool(
         "hydrated": hydrated,
         "discovered": discovered,
         "rejected": rejected,
+    }
+
+
+def hydrate_pool_historical_metrics(
+    pool: DomainPool,
+    client: GoogleAdsKeywordClient,
+    gl: str = "us",
+    hl: str = "en",
+) -> dict[str, Any]:
+    """Hydrate exact volume, low/high CPC, and competition index for all verified keywords in gl."""
+    norm_gl = normalize_gl(gl)
+    rows = pool.conn.execute(
+        """
+        SELECT keyword_display FROM keywords
+        WHERE gl = ? AND state IN ('HIGH_FIT', 'MEDIUM_FIT', 'DISCOVERED')
+        """,
+        (norm_gl,),
+    ).fetchall()
+    kws = [r["keyword_display"] for r in rows]
+    if not kws:
+        return {"gl": norm_gl, "queried": 0, "updated": 0}
+    metrics = client.generate_keyword_historical_metrics(kws, gl=norm_gl, hl=hl)
+    updated = 0
+    for m in metrics:
+        if pool.update_metrics_if_present(
+            m["keyword"],
+            m["search_volume"],
+            m["cpc_micros"],
+            gl=norm_gl,
+            low_cpc_micros=m["low_cpc_micros"],
+            competition=m["competition"],
+            competition_index=m["competition_index"],
+        ):
+            updated += 1
+    return {"gl": norm_gl, "queried": len(kws), "returned": len(metrics), "updated": updated}
+
+
+def sync_live_search_terms_to_pool(
+    pool: DomainPool,
+    client: GoogleAdsKeywordClient,
+    gl: str = "us",
+    hl: str = "en",
+    campaign_contains: str = "",
+    start_date: str = "2024-01-01",
+    end_date: str = "2026-12-02",
+) -> dict[str, Any]:
+    """Pull live Search Terms history from Google Ads and feed conversions/waste back into pool."""
+    norm_gl = normalize_gl(gl)
+    where = f"segments.date BETWEEN '{start_date}' AND '{end_date}'"
+    if campaign_contains.strip():
+        safe = campaign_contains.strip().replace("'", "")
+        where += f" AND campaign.name LIKE '%{safe}%'"
+    raw_rows = client.fetch_search_terms_where(where, limit=500)
+
+    agg: dict[str, dict[str, Any]] = {}
+    for r in raw_rows:
+        term = r["search_term"]
+        key = term.lower().strip()
+        cur = agg.setdefault(
+            key,
+            {"term": term, "impr": 0, "clicks": 0, "cost_micros": 0, "conv": 0.0},
+        )
+        cur["impr"] += r["impressions"]
+        cur["clicks"] += r["clicks"]
+        cur["cost_micros"] += r["cost_micros"]
+        cur["conv"] += r["conversions"]
+
+    run_id = f"hist-{int(time.time())}"
+    pool.ensure_scenario("historical_ads", "Live Google Ads Historical Search Terms")
+    pool.start_run(run_id, norm_gl, hl)
+    rules = pool.list_negative_rules()
+
+    synced = 0
+    converting = 0
+    wasted = 0
+    for item in agg.values():
+        term = item["term"]
+        neg = match_negative_rule(term, rules)
+        init_state = "REJECTED" if neg else ("HIGH_FIT" if item["conv"] > 0 else "MEDIUM_FIT")
+        rule_code = neg[1] if neg else ("HIST_CONVERTED" if item["conv"] > 0 else "")
+        kw_id, _ = pool.upsert_keyword(
+            keyword=term,
+            scenario_id="historical_ads",
+            source_type="google_ads_history",
+            run_id=run_id,
+            gl=norm_gl,
+            hl=hl,
+            initial_state=init_state,
+            rule_code=rule_code,
+            note=f"Live history: clicks={item['clicks']}, conv={item['conv']:.1f}",
+        )
+        if item["conv"] > 0 and not neg:
+            pool.transition_keyword(
+                kw_id,
+                "HIGH_FIT",
+                run_id,
+                "historical_sync",
+                rule_code="HIST_CONVERTED",
+                note=f"Live conversions={item['conv']:.1f}",
+            )
+            converting += 1
+        elif item["clicks"] >= 5 and item["conv"] == 0:
+            wasted += 1
+        pool.update_historical_ad_perf(
+            term, norm_gl, item["impr"], item["clicks"], item["cost_micros"], item["conv"]
+        )
+        synced += 1
+
+    pool.finish_run(
+        run_id=run_id,
+        api_calls=1,
+        discovered_count=synced,
+        high_fit_count=converting,
+        drift_count=0,
+        rejected_count=wasted,
+        gate_verdict="HISTORY_SYNCED",
+    )
+    return {
+        "run_id": run_id,
+        "gl": norm_gl,
+        "unique_terms": synced,
+        "converting_terms": converting,
+        "zero_conv_5plus_clicks": wasted,
     }

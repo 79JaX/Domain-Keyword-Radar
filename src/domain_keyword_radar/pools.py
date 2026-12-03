@@ -178,8 +178,19 @@ class DomainPool:
         self.conn.executescript(SCHEMA_SQL)
         # Lightweight migration for existing DBs without round_num
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(keywords)").fetchall()}
-        if "round_num" not in cols:
-            self.conn.execute("ALTER TABLE keywords ADD COLUMN round_num INTEGER NOT NULL DEFAULT 0")
+        migrations = (
+            ("round_num", "INTEGER NOT NULL DEFAULT 0"),
+            ("low_cpc_micros", "INTEGER DEFAULT NULL"),
+            ("competition", "TEXT NOT NULL DEFAULT ''"),
+            ("competition_index", "INTEGER DEFAULT NULL"),
+            ("hist_impressions", "INTEGER DEFAULT NULL"),
+            ("hist_clicks", "INTEGER DEFAULT NULL"),
+            ("hist_cost_micros", "INTEGER DEFAULT NULL"),
+            ("hist_conversions", "REAL DEFAULT NULL"),
+        )
+        for col_name, col_def in migrations:
+            if col_name not in cols:
+                self.conn.execute(f"ALTER TABLE keywords ADD COLUMN {col_name} {col_def}")
         self.conn.commit()
 
     def close(self) -> None:
@@ -464,19 +475,76 @@ class DomainPool:
         return interleaved
 
     def update_metrics_if_present(
-        self, keyword: str, search_volume: int | None, cpc_micros: int | None
+        self,
+        keyword: str,
+        search_volume: int | None,
+        cpc_micros: int | None,
+        gl: str = "",
+        low_cpc_micros: int | None = None,
+        competition: str = "",
+        competition_index: int | None = None,
     ) -> bool:
-        """Update volume/CPC without coercing UNKNOWN (None) to 0."""
+        """Update volume/CPC/competition scoped by gl when provided (never coerce None to 0)."""
         norm = normalize_keyword(keyword)
+        norm_gl = gl.strip().lower()
+        where_clause = "WHERE keyword_norm = ? AND gl = ?" if norm_gl else "WHERE keyword_norm = ?"
+        params: tuple[Any, ...] = (
+            search_volume,
+            cpc_micros,
+            low_cpc_micros,
+            competition or None,
+            competition_index,
+            utc_now_iso(),
+            norm,
+            norm_gl,
+        ) if norm_gl else (
+            search_volume,
+            cpc_micros,
+            low_cpc_micros,
+            competition or None,
+            competition_index,
+            utc_now_iso(),
+            norm,
+        )
         cur = self.conn.execute(
-            """
+            f"""
             UPDATE keywords
             SET search_volume = COALESCE(?, search_volume),
                 cpc_micros = COALESCE(?, cpc_micros),
+                low_cpc_micros = COALESCE(?, low_cpc_micros),
+                competition = COALESCE(NULLIF(?, ''), competition),
+                competition_index = COALESCE(?, competition_index),
                 updated_at = ?
-            WHERE keyword_norm = ?
+            {where_clause}
             """,
-            (search_volume, cpc_micros, utc_now_iso(), norm),
+            params,
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def update_historical_ad_perf(
+        self,
+        keyword: str,
+        gl: str,
+        impressions: int,
+        clicks: int,
+        cost_micros: int,
+        conversions: float,
+    ) -> bool:
+        """Attach live Google Ads historical impressions/clicks/cost/conversions to a keyword."""
+        norm = normalize_keyword(keyword)
+        norm_gl = gl.strip().lower() or "us"
+        cur = self.conn.execute(
+            """
+            UPDATE keywords
+            SET hist_impressions = COALESCE(hist_impressions, 0) + ?,
+                hist_clicks = COALESCE(hist_clicks, 0) + ?,
+                hist_cost_micros = COALESCE(hist_cost_micros, 0) + ?,
+                hist_conversions = COALESCE(hist_conversions, 0.0) + ?,
+                updated_at = ?
+            WHERE keyword_norm = ? AND gl = ?
+            """,
+            (impressions, clicks, cost_micros, conversions, utc_now_iso(), norm, norm_gl),
         )
         self.conn.commit()
         return cur.rowcount > 0

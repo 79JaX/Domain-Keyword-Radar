@@ -443,7 +443,9 @@ class DomainRadarTests(unittest.TestCase):
                 pool.add_negative_rule("free", "NEG_LOW_INTENT", "Freebie")
                 pool.ensure_scenario("s1")
                 pool.start_run("r1", "us", "en")
-                pool.upsert_keyword("handheld lidar scanner", "s1", "seed", "r1", initial_state="HIGH_FIT")
+                pool.upsert_keyword("handheld lidar scanner", "s1", "seed", "r1", gl="us", initial_state="HIGH_FIT")
+                pool.upsert_keyword("handheld lidar scanner", "s1", "seed", "r1", gl="gb", initial_state="HIGH_FIT")
+                pool.update_metrics_if_present("handheld lidar scanner", 320, 2_100_000, gl="gb")
 
                 summary = sync_google_ads_ideas_to_pool(pool, client, gl="us", hl="en")
                 self.assertEqual(summary["ideas_fetched"], 3)
@@ -451,11 +453,18 @@ class DomainRadarTests(unittest.TestCase):
                 self.assertEqual(summary["discovered"], 1)
                 self.assertEqual(summary["rejected"], 1)
 
-                kws = {r["keyword_norm"]: r for r in pool.list_keywords()}
-                self.assertEqual(kws["handheld lidar scanner"]["search_volume"], 1900)
-                self.assertEqual(kws["handheld lidar scanner"]["cpc_micros"], 3250000)
-                self.assertEqual(kws["handheld lidar scanner price"]["state"], "DISCOVERED")
-                self.assertEqual(kws["free handheld lidar scanner"]["state"], "REJECTED")
+                kws = {(r["keyword_norm"], r["gl"]): r for r in pool.list_keywords()}
+                self.assertEqual(kws[("handheld lidar scanner", "us")]["search_volume"], 1900)
+                self.assertEqual(kws[("handheld lidar scanner", "us")]["cpc_micros"], 3250000)
+                # Ensure GB metrics were NOT overwritten by US sync
+                self.assertEqual(kws[("handheld lidar scanner", "gb")]["search_volume"], 320)
+                self.assertEqual(kws[("handheld lidar scanner", "gb")]["cpc_micros"], 2100000)
+                self.assertEqual(kws[("handheld lidar scanner price", "us")]["state"], "DISCOVERED")
+                self.assertEqual(kws[("free handheld lidar scanner", "us")]["state"], "REJECTED")
+
+                from domain_keyword_radar.google_ads import sync_live_search_terms_to_pool
+                hist = sync_live_search_terms_to_pool(pool, client, gl="us", hl="en")
+                self.assertEqual(hist["converting_terms"], 1)
             finally:
                 pool.close()
 
