@@ -10,6 +10,8 @@ from .dashboard_visuals import (
     country_flag,
     get_product_visual,
     render_country_bar_svg,
+    render_hist_waste_svg,
+    render_hist_win_svg,
     render_pool_donut_svg,
 )
 from .evaluator import compute_keyword_priority, extract_competitor_stems, matches_competitor_brand
@@ -515,8 +517,101 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     )
 
     vis = get_product_visual(product_name)
+    history_source = pool.get_meta("history_source", {}) or {}
     country_bar_svg = render_country_bar_svg(countries)
     pool_donut_svg = render_pool_donut_svg(state_counts, prio_counts, total_kw)
+
+    # Build Historical Performance datasets (Winning vs Wasted Spend + Cross-Validation)
+    hist_win_rows: list[dict[str, Any]] = []
+    hist_waste_rows: list[dict[str, Any]] = []
+    hist_total_clicks = 0
+    for _score, _prio, _rd, k, _ads, _orgs in enriched_rows:
+        hc = int(k.get("hist_clicks") or 0)
+        hcost = float(k.get("hist_cost_micros") or 0) / 1_000_000.0
+        hconv = float(k.get("hist_conversions") or 0.0)
+        if hc <= 0 and hcost <= 0 and hconv <= 0:
+            continue
+        hist_total_clicks += hc
+        is_overlap = str(k.get("source_type") or "") not in {"google_ads_search_term", "peer_line_history"}
+        item = {
+            "keyword": k["keyword_display"],
+            "clicks": hc,
+            "cost": hcost,
+            "conv": hconv,
+            "cpl": (hcost / hconv) if hconv > 0 else None,
+            "state": k["state"],
+            "source_type": k["source_type"],
+            "is_overlap": is_overlap,
+        }
+        if hconv > 0:
+            hist_win_rows.append(item)
+        elif hcost > 0:
+            hist_waste_rows.append(item)
+
+    hist_win_rows.sort(key=lambda r: (-r["conv"], r["cost"]))
+    hist_waste_rows.sort(key=lambda r: (-r["cost"], -r["clicks"]))
+    hist_waste_cost = sum(r["cost"] for r in hist_waste_rows)
+    hist_waste_pct = round(hist_waste_cost / hist_total_cost * 100) if hist_total_cost > 0 else 0
+    hist_avg_cpl = (hist_total_cost / hist_total_conv) if hist_total_conv > 0 else 0.0
+    hist_kw_total = len(hist_win_rows) + len(hist_waste_rows)
+    hist_win_svg = render_hist_win_svg(hist_win_rows)
+    hist_waste_svg = render_hist_waste_svg(hist_waste_rows)
+
+    hist_mode = str(history_source.get("mode") or ("direct" if hist_kw_total > 0 else "none"))
+    hist_banner_label = str(
+        history_source.get("label")
+        or ("本品 Google Ads 历史实战搜索词复盘" if hist_kw_total > 0 else "当前产品库尚未同步 Google Ads 历史投放数据")
+    )
+    if hist_mode == "peer_line":
+        hist_notice_html = (
+            f"<div class='hist-banner hist-banner-peer'>"
+            f"<div><strong>🧭 {_esc(hist_banner_label)}</strong>"
+            f"<div class='muted' style='margin-top:4px;color:#4338ca'>说明：本品为新品，自身尚未产生广告花费；以下数据取自同业务线 Trion 测绘账号近 365 天 LiDAR/扫描相关真实搜索词，作为冷启动定价、选词与避坑基准。</div></div>"
+            f"<span class='pill pill-sky'>同业务线历史参考</span></div>"
+        )
+    elif hist_kw_total > 0:
+        hist_notice_html = (
+            f"<div class='hist-banner hist-banner-direct'>"
+            f"<div><strong>📊 {_esc(hist_banner_label)}</strong>"
+            f"<div class='muted' style='margin-top:4px;color:#065f46'>数据来源：Google Ads <code>search_term_view</code> 真实花费与转化记录，直接用于验证调研词包并拦截烧钱泛词。</div></div>"
+            f"<span class='pill pill-green'>真实投放回流</span></div>"
+        )
+    else:
+        hist_notice_html = (
+            f"<div class='hist-banner hist-banner-empty'>"
+            f"<div><strong>📭 {_esc(hist_banner_label)}</strong>"
+            f"<div class='muted' style='margin-top:4px'>该产品暂未关联已投放的 Google Ads 历史账号数据；完成首轮测试投放或导入 Search Terms CSV 后，这里将自动呈现红黑榜与烧钱避坑复盘。</div></div>"
+            f"<span class='pill'>待接入历史</span></div>"
+        )
+
+    win_table_rows = "".join(
+        f"<tr>"
+        f"<td><strong>{_esc(r['keyword'])}</strong>"
+        f"{' <span class=\"badge comp\">调研×历史双命中</span>' if r['is_overlap'] else ''}</td>"
+        f"<td class='num'>{r['clicks']}</td>"
+        f"<td class='num'>${r['cost']:.2f}</td>"
+        f"<td class='num'><b style='color:#059669'>{r['conv']:.1f}</b></td>"
+        f"<td class='num'><b>${r['cpl']:.1f}</b></td>"
+        f"</tr>"
+        for r in hist_win_rows[:25]
+    )
+    waste_table_rows = "".join(
+        f"<tr>"
+        f"<td><strong>{_esc(r['keyword'])}</strong>"
+        f"{' <span class=\"badge noise\">⚠️ 调研词历史烧钱</span>' if r['is_overlap'] else ''}</td>"
+        f"<td class='num'>{r['clicks']}</td>"
+        f"<td class='num'><b style='color:#dc2626'>${r['cost']:.2f}</b></td>"
+        f"<td class='num'><span class='badge noise'>0 转化</span></td>"
+        f"</tr>"
+        for r in hist_waste_rows[:25]
+    )
+    copy_win_kws = "\n".join(f"[{r['keyword']}]" for r in hist_win_rows[:30])
+    copy_waste_kws = "\n".join(r["keyword"] for r in hist_waste_rows[:30])
+    hist_tab_badge = (
+        f" · {hist_total_conv:.0f}转化"
+        if hist_total_conv > 0
+        else (" · 同线参考" if hist_mode == "peer_line" else "")
+    )
     if vis["image_uri"]:
         if vis["scene_uri"]:
             hero_media_html = (
@@ -737,6 +832,11 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .seed-rd {{ font-style:normal; font-size:10px; font-weight:700; color:#94a3b8; margin-left:2px; }}
   .seed-legend {{ display:flex; gap:12px; align-items:center; font-size:12px; color:#64748b; flex-wrap:wrap; }}
   .seed-legend span {{ display:inline-flex; align-items:center; gap:5px; }}
+  /* History Review Banner & Cards */
+  .hist-banner {{ display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; border-radius:14px; padding:16px 20px; margin-bottom:18px; border:1px solid var(--border); }}
+  .hist-banner-direct {{ background:linear-gradient(90deg,#ecfdf5,#f0fdf4); border-color:#a7f3d0; color:#065f46; }}
+  .hist-banner-peer {{ background:linear-gradient(90deg,#eef2ff,#f0f9ff); border-color:#c7d2fe; color:#312e81; }}
+  .hist-banner-empty {{ background:#f8fafc; border-color:#e2e8f0; color:#334155; }}
 </style>
 </head>
 <body>
@@ -748,10 +848,11 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     </div>
     <div class="nav-tabs">
       <button class="tab active" onclick="showTab('markets', this)">1. 市场总览与国家矩阵</button>
-      <button class="tab" onclick="showTab('model', this)">2. 产品领域模型</button>
-      <button class="tab" onclick="showTab('kw', this)">3. 关键词与证据链</button>
-      <button class="tab" onclick="showTab('ads', this)">4. 实际投放词包</button>
-      <button class="tab" onclick="showTab('strategy', this)">5. Google 投放策略</button>
+      <button class="tab" onclick="showTab('history', this)">2. 历史实战复盘{_esc(hist_tab_badge)}</button>
+      <button class="tab" onclick="showTab('model', this)">3. 产品领域模型</button>
+      <button class="tab" onclick="showTab('kw', this)">4. 关键词与证据链</button>
+      <button class="tab" onclick="showTab('ads', this)">5. 实际投放词包</button>
+      <button class="tab" onclick="showTab('strategy', this)">6. Google 投放策略</button>
     </div>
   </div>
 </header>
@@ -822,6 +923,72 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         <span class="muted">按综合潜力分降序排列</span>
       </div>
       <div class="grid-3">{''.join(country_cards) or '<p class="muted">尚未运行多国家探测，请运行 probe-markets。</p>'}</div>
+    </div>
+  </section>
+
+  <section id="tab-history" class="panel">
+    {hist_notice_html}
+    <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
+      <div class="kpi">
+        <div class="kpi-top"><span class="label">历史累计花费</span><span class="kpi-ico ico-indigo">💰</span></div>
+        <div class="val">${hist_total_cost:,.2f}</div>
+        <div class="sub">覆盖 {hist_kw_total} 个实测搜索词 · {hist_total_clicks:,} 次点击</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-top"><span class="label">历史总转化数</span><span class="kpi-ico ico-emerald">🏆</span></div>
+        <div class="val" style="color:var(--emerald)">{hist_total_conv:.1f}</div>
+        <div class="sub">已验证出单词 {len(hist_win_rows)} 个</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-top"><span class="label">平均单转化成本 (CPL)</span><span class="kpi-ico ico-sky">📐</span></div>
+        <div class="val">{f'${hist_avg_cpl:,.1f}' if hist_total_conv > 0 else '—'}</div>
+        <div class="sub">{'历史实测均值基准' if hist_total_conv > 0 else '暂无转化记录'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-top"><span class="label">0 转化烧钱浪费</span><span class="kpi-ico ico-rose">🔥</span></div>
+        <div class="val" style="color:var(--rose)">${hist_waste_cost:,.2f}</div>
+        <div class="sub">占总花费 {hist_waste_pct}% · 涉及 {len(hist_waste_rows)} 个词</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>🏆 历史出单词转化排行 (Top 8)</h2>
+          <span class="pill pill-green">已验证能出单</span>
+        </div>
+        {hist_win_svg}
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>🔥 烧钱 0 转化避坑排行 (Top 8)</h2>
+          <span class="badge noise">高危泛词 / 优先加否</span>
+        </div>
+        {hist_waste_svg}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h3>🏆 历史出单红榜明细（可直接精准主投）</h3>
+          {f'<button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(copy_win_kws)}">复制全部出单词</button>' if copy_win_kws else ''}
+        </div>
+        <table>
+          <thead><tr><th>搜索词 / 调研交叉标记</th><th>点击</th><th>花费</th><th>转化</th><th>CPL</th></tr></thead>
+          <tbody>{win_table_rows or '<tr><td colspan="5" class="muted">暂无历史出单记录。</td></tr>'}</tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3>🔥 烧钱 0 转化黑榜明细（建议控预算或加否）</h3>
+          {f'<button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(copy_waste_kws)}">复制高危词加否</button>' if copy_waste_kws else ''}
+        </div>
+        <table>
+          <thead><tr><th>搜索词 / 调研交叉标记</th><th>点击</th><th>浪费花费</th><th>结果</th></tr></thead>
+          <tbody>{waste_table_rows or '<tr><td colspan="4" class="muted">暂无烧钱 0 转化记录。</td></tr>'}</tbody>
+        </table>
+      </div>
     </div>
   </section>
 

@@ -255,3 +255,80 @@ def render_pool_donut_svg(
         f"  <div class='prio-stack-tags'>{''.join(prio_tags)}</div>"
         f"</div>"
     )
+
+
+def render_hist_win_svg(winning_rows: list[dict[str, Any]]) -> str:
+    """Horizontal bar chart of top converting search terms (conversions & CPL)."""
+    if not winning_rows:
+        return "<div class='empty-chart'>暂无历史转化词数据。</div>"
+    top = winning_rows[:8]
+    max_conv = max((float(r["conv"]) for r in top), default=1.0) or 1.0
+    row_h = 34
+    pad_top, pad_bottom = 14, 14
+    chart_h = pad_top + len(top) * row_h + pad_bottom
+    bar_x = 178
+    bar_max_w = 190
+    svg_w = 505
+
+    bars = []
+    for idx, r in enumerate(top):
+        y = pad_top + idx * row_h
+        conv = float(r["conv"])
+        cost = float(r["cost"])
+        cpl = cost / conv if conv > 0 else 0.0
+        w = max(8.0, (conv / max_conv) * bar_max_w)
+        kw = str(r["keyword"])
+        kw_short = kw if len(kw) <= 24 else kw[:22] + "…"
+        bars.append(
+            f"<g>"
+            f"<text x='{bar_x - 10}' y='{y + 16}' text-anchor='end' fill='#0f172a' font-size='11.5' font-weight='600'>{html.escape(kw_short)}</text>"
+            f"<rect x='{bar_x}' y='{y + 4}' width='{bar_max_w}' height='16' rx='8' fill='#ecfdf5'/>"
+            f"<rect x='{bar_x}' y='{y + 4}' width='{w:.1f}' height='16' rx='8' fill='url(#grad-win)'/>"
+            f"<text x='{bar_x + bar_max_w + 10}' y='{y + 16}' fill='#047857' font-size='11.5' font-weight='800'>{conv:.1f} 转化</text>"
+            f"<text x='{bar_x + bar_max_w + 68}' y='{y + 16}' fill='#64748b' font-size='11'>CPL ${cpl:.1f}</text>"
+            f"</g>"
+        )
+    return (
+        f"<svg viewBox='0 0 {svg_w} {chart_h}' class='svg-chart' role='img' aria-label='历史出单词转化排行'>"
+        f"<defs><linearGradient id='grad-win' x1='0' y1='0' x2='1' y2='0'>"
+        f"<stop offset='0%' stop-color='#059669'/><stop offset='100%' stop-color='#34d399'/></linearGradient></defs>"
+        f"{''.join(bars)}</svg>"
+    )
+
+
+def render_hist_waste_svg(waste_rows: list[dict[str, Any]]) -> str:
+    """Horizontal bar chart of top spend-wasting zero-conversion search terms."""
+    if not waste_rows:
+        return "<div class='empty-chart'>暂无烧钱 0 转化词记录。</div>"
+    top = waste_rows[:8]
+    max_cost = max((float(r["cost"]) for r in top), default=1.0) or 1.0
+    row_h = 34
+    pad_top, pad_bottom = 14, 14
+    chart_h = pad_top + len(top) * row_h + pad_bottom
+    bar_x = 178
+    bar_max_w = 190
+    svg_w = 505
+
+    bars = []
+    for idx, r in enumerate(top):
+        y = pad_top + idx * row_h
+        cost = float(r["cost"])
+        clicks = int(r["clicks"])
+        w = max(8.0, (cost / max_cost) * bar_max_w)
+        kw = str(r["keyword"])
+        kw_short = kw if len(kw) <= 24 else kw[:22] + "…"
+        bars.append(
+            f"<g>"
+            f"<text x='{bar_x - 10}' y='{y + 16}' text-anchor='end' fill='#0f172a' font-size='11.5' font-weight='600'>{html.escape(kw_short)}</text>"
+            f"<rect x='{bar_x}' y='{y + 4}' width='{bar_max_w}' height='16' rx='8' fill='#fef2f2'/>"
+            f"<rect x='{bar_x}' y='{y + 4}' width='{w:.1f}' height='16' rx='8' fill='url(#grad-waste)'/>"
+            f"<text x='{bar_x + bar_max_w + 10}' y='{y + 16}' fill='#b91c1c' font-size='11.5' font-weight='800'>${cost:.1f}</text>"
+            f"<text x='{bar_x + bar_max_w + 68}' y='{y + 16}' fill='#64748b' font-size='11'>{clicks} 点击 · 0转化</text>"
+            f"</g>"
+        )
+    return (
+        f"<svg viewBox='0 0 {svg_w} {chart_h}' class='svg-chart' role='img' aria-label='烧钱0转化词排行'>"
+        f"<defs><linearGradient id='grad-waste' x1='0' y1='0' x2='1' y2='0'>"
+        f"<stop offset='0%' stop-color='#dc2626'/><stop offset='100%' stop-color='#f87171'/></linearGradient></defs>"
+        f"{''.join(bars)}</svg>"
+    )
