@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import uuid
 from typing import Any, Callable
 
@@ -286,3 +287,75 @@ def probe_markets(
 
     results.sort(key=lambda r: r["market_score"], reverse=True)
     return results
+
+
+def refresh_country_profiles_from_pool(pool: DomainPool) -> None:
+    """Recompute country scores and Tiers from actual verified keywords, search volume, ads, and history."""
+    profiles = {r["gl"]: r for r in pool.list_country_profiles()}
+    if not profiles:
+        return
+
+    for gl, prof in profiles.items():
+        kw_stats = pool.conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN state='HIGH_FIT' THEN 1 ELSE 0 END) AS high_cnt,
+                SUM(CASE WHEN state='MEDIUM_FIT' THEN 1 ELSE 0 END) AS med_cnt,
+                SUM(CASE WHEN state IN ('HIGH_FIT','MEDIUM_FIT') THEN COALESCE(search_volume, 0) ELSE 0 END) AS vol_sum,
+                SUM(COALESCE(hist_conversions, 0)) AS hist_conv
+            FROM keywords WHERE gl = ?
+            """,
+            (gl,),
+        ).fetchone()
+        ev_stats = pool.conn.execute(
+            """
+            SELECT
+                COUNT(DISTINCT CASE WHEN e.is_competitor = 1 THEN e.domain END) AS comp_cnt,
+                SUM(CASE WHEN e.result_type = 'ad' THEN 1 ELSE 0 END) AS ads_cnt
+            FROM serp_evidences e
+            JOIN keywords k ON e.keyword_id = k.keyword_id
+            WHERE k.gl = ?
+            """,
+            (gl,),
+        ).fetchone()
+
+        high_cnt = int((kw_stats["high_cnt"] if kw_stats else 0) or 0)
+        med_cnt = int((kw_stats["med_cnt"] if kw_stats else 0) or 0)
+        vol_sum = int((kw_stats["vol_sum"] if kw_stats else 0) or 0)
+        hist_conv = float((kw_stats["hist_conv"] if kw_stats else 0) or 0.0)
+        comp_cnt = max(int(prof.get("competitor_hits") or 0), int((ev_stats["comp_cnt"] if ev_stats else 0) or 0))
+        ads_cnt = max(int(prof.get("ads_detected") or 0), int((ev_stats["ads_cnt"] if ev_stats else 0) or 0))
+        ac_total = int(prof.get("autocomplete_count") or 0)
+
+        vol_pts = min(25.0, (vol_sum / 25.0) if vol_sum < 625 else 25.0)
+        kw_pts = min(25.0, high_cnt * 4.5 + med_cnt * 1.5)
+        comp_pts = min(25.0, comp_cnt * 8.0 + (10.0 if hist_conv > 0 else 0.0))
+        ads_pts = min(15.0, ads_cnt * 3.0)
+        ac_pts = min(10.0, ac_total * 0.4)
+        score = round(min(99.0, vol_pts + kw_pts + comp_pts + ads_pts + ac_pts), 1)
+
+        if score >= 55 or hist_conv > 0 or (high_cnt >= 2 and vol_sum >= 50):
+            tier = "Tier 1 · 优先主投"
+        elif score >= 32 or vol_sum >= 20 or high_cnt >= 1 or med_cnt >= 3:
+            tier = "Tier 2 · 放量测试"
+        else:
+            tier = "Tier 3 · 观察储备"
+
+        rationale = (
+            f"有效词 {high_cnt + med_cnt} 个（主投 {high_cnt}）· 总月搜 {vol_sum:,} · "
+            f"竞品命中 {comp_cnt} 家 · 实测广告 {ads_cnt} 条"
+            + (f" · 历史转化 {hist_conv:.0f}" if hist_conv > 0 else "")
+        )
+        seeds = json.loads(prof["localized_seeds"]) if isinstance(prof.get("localized_seeds"), str) else prof.get("localized_seeds", [])
+        pool.upsert_country_profile(
+            gl=gl,
+            hl=prof["hl"],
+            country_name=prof["country_name"],
+            tier=tier,
+            market_score=score,
+            autocomplete_count=ac_total,
+            competitor_hits=comp_cnt,
+            ads_detected=ads_cnt,
+            localized_seeds=seeds,
+            rationale=rationale,
+        )

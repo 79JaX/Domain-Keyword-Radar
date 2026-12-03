@@ -15,6 +15,10 @@ from .providers import call_serpapi_google, call_serper, fetch_google_autocomple
 
 BUILTIN_AD_SAFETY_RULES: list[tuple[str, str, str]] = [
     ("free", "NEG_LOW_INTENT", "Freebie seeker noise"),
+    ("kostenlos", "NEG_LOW_INTENT", "Freebie seeker noise (DE)"),
+    ("gratuit", "NEG_LOW_INTENT", "Freebie seeker noise (FR)"),
+    ("gratis", "NEG_LOW_INTENT", "Freebie seeker noise (ES/NL)"),
+    ("無料", "NEG_LOW_INTENT", "Freebie seeker noise (JP)"),
     ("jobs", "NEG_JOBS_REPAIR", "Recruitment/jobs noise"),
     ("salary", "NEG_JOBS_REPAIR", "Recruitment/salary noise"),
     ("career", "NEG_JOBS_REPAIR", "Recruitment/career noise"),

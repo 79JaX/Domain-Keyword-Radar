@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from .evaluator import compute_keyword_priority, extract_competitor_stems, matches_competitor_brand
+from .market_probe import refresh_country_profiles_from_pool
 from .pools import DomainPool
 
 
@@ -118,6 +119,7 @@ def _build_ad_recommendations(
 
 def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     """Render a modern, executive-grade standalone HTML dashboard."""
+    refresh_country_profiles_from_pool(pool)
     product_name = pool.get_meta("product_name", "Product Domain Model")
     arch = pool.get_meta("domain_architecture", {}) or {}
     domain_d = pool.get_domain_d()
@@ -216,15 +218,21 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     enriched_rows.sort(key=lambda item: item[0], reverse=True)
     prio_counts = Counter(item[1] for item in enriched_rows)
 
+    _freebie_tokens = {"free", "kostenlos", "gratuit", "gratis", "無料", "app", "apk", "crack", "download"}
     best_kws_by_gl: dict[str, list[str]] = defaultdict(list)
     seen_gl_var: dict[str, set[str]] = defaultdict(set)
     for _score, prio, _rd, k, _ads, _orgs in enriched_rows:
-        if prio in {"P0", "P1", "P2"} and not k["keyword_display"].endswith("?"):
+        if k["state"] not in {"HIGH_FIT", "MEDIUM_FIT"}:
+            continue
+        kw_low = k["keyword_display"].lower()
+        if any(tok in kw_low.split() for tok in _freebie_tokens) or "無料" in kw_low:
+            continue
+        if prio in {"P0", "P1", "P2"} and not kw_low.endswith("?"):
             g = k["gl"].upper()
             vk = _close_variant_key(k["keyword_display"])
             if vk not in seen_gl_var[g] and len(best_kws_by_gl[g]) < 5:
                 seen_gl_var[g].add(vk)
-                best_kws_by_gl[g].append(f"[{prio}] {k['keyword_display'].lower()}")
+                best_kws_by_gl[g].append(f"[{prio}] {kw_low}")
 
     country_cards = []
     for c in countries:
@@ -233,18 +241,18 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         g_code = c["gl"].upper()
         rec_kws = best_kws_by_gl.get(g_code, [])
         rec_html = (
-            "<div style='margin-top:8px'><b>该国推荐投：</b><br>"
-            + " ".join(f"<code>{_esc(rk)}</code>" for rk in rec_kws)
-            + "</div>"
+            "<div class='rec-box'><div class='rec-title'>推荐切入词</div><div class='rec-list'>"
+            + "".join(f"<span class='rec-pill'>{_esc(rk)}</span>" for rk in rec_kws)
+            + "</div></div>"
             if rec_kws
             else ""
         )
         country_cards.append(
-            f"<div class='mkt-card'>"
+            f"<div class='mkt-card mkt-{tier_cls}'>"
             f"<div class='mkt-head'><div><strong>{_esc(c['country_name'])}</strong> "
             f"<span class='pill'>{_esc(g_code)}/{_esc(c['hl'])}</span></div>"
             f"<span class='tier {tier_cls}'>{_esc(c['tier'])}</span></div>"
-            f"<div class='score-row'><div class='bar-bg'><div class='bar-fill' style='width:{min(100, score)}%'></div></div>"
+            f"<div class='score-row'><div class='bar-bg'><div class='bar-fill {tier_cls}' style='width:{min(100, score)}%'></div></div>"
             f"<span class='score-num'>{score:.1f}</span></div>"
             f"<div class='mkt-metrics'>竞品命中: <b>{c['competitor_hits']}</b> · 本土下拉词: <b>{c['autocomplete_count']}</b> · 实时广告: <b>{c['ads_detected']}</b></div>"
             f"<div class='muted'>{_esc(c['rationale'])}</div>"
@@ -446,19 +454,31 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; margin-bottom:18px; box-shadow:0 1px 3px rgba(15,23,42,.04); }}
   .card h2,.card h3 {{ margin:0 0 14px; font-size:16px; }}
   .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); gap:18px; }}
-  .grid-3 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:14px; }}
-  .mkt-card,.ad-card,.arch-item {{ border:1px solid var(--border); border-radius:10px; padding:14px 16px; background:#fcfdff; }}
-  .mkt-head,.ad-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }}
-  .score-row {{ display:flex; align-items:center; gap:10px; margin:8px 0; }}
+  .grid-3 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }}
+  .mkt-card,.ad-card,.arch-item {{ border:1px solid var(--border); border-radius:12px; padding:16px 18px; background:#ffffff; box-shadow:0 1px 2px rgba(15,23,42,.03); transition:transform .12s, box-shadow .12s; }}
+  .mkt-card:hover {{ transform:translateY(-2px); box-shadow:0 6px 16px rgba(15,23,42,.06); }}
+  .mkt-tier1 {{ border-left:4px solid var(--emerald); background:linear-gradient(180deg,#f0fdf4 0%,#ffffff 42%); }}
+  .mkt-tier2 {{ border-left:4px solid var(--sky); background:linear-gradient(180deg,#f0f9ff 0%,#ffffff 42%); }}
+  .mkt-tier3 {{ border-left:4px solid #cbd5e1; }}
+  .mkt-head,.ad-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }}
+  .mkt-title {{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:15px; }}
+  .score-row {{ display:flex; align-items:center; gap:10px; margin:8px 0 10px; }}
   .bar-bg {{ flex:1; height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden; }}
   .bar-fill {{ height:100%; background:linear-gradient(90deg,var(--indigo),var(--sky)); border-radius:999px; }}
+  .bar-fill.tier1 {{ background:linear-gradient(90deg,#059669,#34d399); }}
+  .bar-fill.tier2 {{ background:linear-gradient(90deg,#0284c7,#38bdf8); }}
+  .bar-fill.tier3 {{ background:#94a3b8; }}
   .bar-fill.emerald {{ background:linear-gradient(90deg,#059669,#34d399); }}
-  .score-num {{ font-weight:700; font-size:14px; color:var(--indigo); width:38px; text-align:right; }}
-  .mkt-metrics {{ font-size:12px; color:#334155; margin-bottom:6px; }}
-  .tier {{ padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }}
+  .score-num {{ font-weight:700; font-size:14px; color:var(--text); width:38px; text-align:right; }}
+  .mkt-metrics {{ font-size:12px; color:#475569; margin-bottom:10px; line-height:1.5; }}
+  .tier {{ white-space:nowrap; flex-shrink:0; padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; }}
   .tier1 {{ background:#dcfce7; color:#15803d; }}
   .tier2 {{ background:#e0f2fe; color:#0369a1; }}
   .tier3 {{ background:#f1f5f9; color:#475569; }}
+  .rec-box {{ margin-top:8px; padding-top:10px; border-top:1px dashed #e2e8f0; }}
+  .rec-label {{ font-size:11px; font-weight:700; color:var(--muted); margin-bottom:6px; text-transform:uppercase; letter-spacing:.03em; }}
+  .rec-tags {{ display:flex; flex-wrap:wrap; gap:6px; }}
+  .rec-pill {{ display:inline-block; background:#f8fafc; border:1px solid #e2e8f0; color:#1e293b; padding:3px 9px; border-radius:7px; font-size:12px; font-weight:500; }}
   .arch-title {{ font-weight:700; font-size:14px; margin-bottom:4px; color:var(--text); }}
   .arch-out {{ font-size:12px; color:var(--indigo); font-weight:600; margin-top:4px; }}
   .comp-row {{ display:grid; grid-template-columns:150px 1fr 110px; align-items:center; gap:12px; margin-bottom:10px; font-size:13px; }}
