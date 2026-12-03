@@ -196,14 +196,14 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     enriched_rows = []
     ad_total_hits = 0
     organic_total_hits = 0
-    expansion_tree: dict[str, list[str]] = defaultdict(list)
+    expansion_tree: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
 
     for k in keywords:
         kw_id = int(k["keyword_id"])
         round_num = int(k.get("round_num", 0) or 0)
         if k["parent_keyword"] and k["state"] != "REJECTED":
             expansion_tree[k["parent_keyword"]].append(
-                f"{k['keyword_display']} (R{round_num} · {k['state']})"
+                (k["keyword_display"], round_num, k["state"])
             )
 
         evs = evidences_by_kw.get(kw_id, [])
@@ -359,12 +359,50 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
             f"</tr>"
         )
 
-    tree_cards = "".join(
-        f"<div class='arch-item'><div class='arch-title'>种子/父词：{_esc(parent)}</div>"
-        f"<div class='muted'>扩出 {len(children)} 个词：{'、'.join(_esc(c) for c in children[:6])}"
-        f"{' ...' if len(children) > 6 else ''}</div></div>"
-        for parent, children in list(expansion_tree.items())[:9]
-    )
+    def _render_chips(items: list[str], cls: str = "chip-slate", limit: int = 6, empty: str = "暂无") -> str:
+        clean = [str(x).strip() for x in items if str(x).strip()]
+        if not clean:
+            return f"<span class='muted'>{_esc(empty)}</span>"
+        shown = clean[:limit]
+        html_parts = [f"<span class='chip {cls}'>{_esc(x)}</span>" for x in shown]
+        if len(clean) > limit:
+            html_parts.append(f"<span class='chip chip-more'>+{len(clean) - limit} 更多</span>")
+        return "".join(html_parts)
+
+    _state_rank = {"HIGH_FIT": 0, "MEDIUM_FIT": 1, "DISCOVERED": 2, "DRIFT_RISK": 3}
+    tree_card_items = []
+    for parent, children in list(expansion_tree.items())[:9]:
+        sorted_ch = sorted(children, key=lambda t: (_state_rank.get(t[2], 9), t[1]))
+        high_c = sum(1 for _, _, st in sorted_ch if st == "HIGH_FIT")
+        med_c = sum(1 for _, _, st in sorted_ch if st == "MEDIUM_FIT")
+        ch_chips = []
+        for kw_disp, rd_n, st in sorted_ch[:6]:
+            dot_cls = (
+                "dot-green"
+                if st == "HIGH_FIT"
+                else ("dot-sky" if st == "MEDIUM_FIT" else ("dot-amber" if st == "DRIFT_RISK" else "dot-slate"))
+            )
+            st_title = STATE_LABELS.get(st, st)
+            ch_chips.append(
+                f"<span class='seed-chip' title='{_esc(st_title)} · Round {rd_n}'>"
+                f"<i class='seed-dot {dot_cls}'></i>{_esc(kw_disp)}"
+                f"<em class='seed-rd'>R{rd_n}</em></span>"
+            )
+        if len(sorted_ch) > 6:
+            ch_chips.append(f"<span class='chip chip-more'>+{len(sorted_ch) - 6} 词</span>")
+        summary_pill = (
+            f"<span class='pill pill-green'>主投 {high_c}</span>"
+            if high_c
+            else (f"<span class='pill pill-sky'>测试 {med_c}</span>" if med_c else "")
+        )
+        tree_card_items.append(
+            f"<div class='seed-card'>"
+            f"<div class='seed-head'><div class='seed-title'>🌱 {_esc(parent)}</div>"
+            f"<div class='seed-badges'>{summary_pill}<span class='pill'>共 {len(sorted_ch)} 词</span></div></div>"
+            f"<div class='chip-group'>{''.join(ch_chips)}</div>"
+            f"</div>"
+        )
+    tree_cards = "".join(tree_card_items)
 
     gl_options = "".join(f"<option value='{_esc(g)}'>{_esc(g)}</option>" for g in country_codes)
 
@@ -406,25 +444,59 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         if has_volume_data
         else "L1 · 选词与意图校验决策模型（待接入 Google Ads 转化/Search Terms 数据升至 L2）"
     )
-    comp_list_str = ", ".join(c["domain"] for c in competitors[:6]) or "暂未命中"
     high_fit_residuals = [
         k["keyword_display"] for k in keywords if k["state"] == "HIGH_FIT"
     ][:8]
-    drift_residuals = [
-        f"{k['keyword_display']} ({k['rule_code'] or k['state']})"
+    drift_residuals_raw = [
+        (k["keyword_display"], k["rule_code"] or k["state"])
         for k in keywords
         if k["state"] in {"DRIFT_RISK", "REJECTED"}
     ][:8]
     d_ver = domain_d.get("version", 0)
     d_a = domain_d.get("A_private_boundaries", {})
     d_r = domain_d.get("R_market_residuals", {})
-    d_bounds = ", ".join(d_a.get("product_boundaries", [])) or "从文档与否词池自动沉淀"
     d_what_is = d_a.get("what_it_is", "") or arch.get("positioning", product_name)
-    d_what_not = ", ".join(d_a.get("what_it_is_not", [])) or "暂无"
-    d_win = ", ".join(d_r.get("verified_winning_terms", [])[:8]) or ", ".join(high_fit_residuals) or "暂无"
-    d_traps = ", ".join(d_r.get("drift_traps", [])[:6]) or ", ".join(drift_residuals) or "暂无"
-    ks_devices = ", ".join(ks_meta.get("core_device_terms", [])) or "由产品页 + D 自动生成"
-    ks_personas = ", ".join(ks_meta.get("buyer_personas", [])) or "B2B 商用买家"
+
+    comp_chips_html = (
+        "".join(
+            f"<span class='chip chip-slate'>"
+            f"<img class='chip-fav' src='https://www.google.com/s2/favicons?domain={_esc(c['domain'])}&sz=32' alt='' onerror=\"this.style.display='none'\">"
+            f"{_esc(c['domain'])}</span>"
+            for c in competitors[:6]
+        )
+        or "<span class='muted'>暂未命中</span>"
+    )
+    not_chips_html = _render_chips(d_a.get("what_it_is_not", []), "chip-red", limit=6, empty="暂无显式排异项")
+    win_list = list(d_r.get("verified_winning_terms", [])[:8]) or high_fit_residuals
+    win_chips_html = _render_chips(win_list, "chip-green", limit=6, empty="暂无")
+
+    raw_traps = list(d_r.get("drift_traps", [])[:6])
+    trap_chip_parts = []
+    if raw_traps:
+        for t in raw_traps[:5]:
+            t_str = str(t)
+            base_kw = t_str.split(" (", 1)[0].strip()
+            reason_tip = t_str.split(" (", 1)[1].rstrip(")") if " (" in t_str else "已拦截跑偏词"
+            trap_chip_parts.append(
+                f"<span class='chip chip-red' title='{_esc(reason_tip)}'>✕ {_esc(base_kw)}</span>"
+            )
+        if len(raw_traps) > 5:
+            trap_chip_parts.append(f"<span class='chip chip-more'>+{len(raw_traps) - 5} 更多</span>")
+    else:
+        for kw_d, r_code in drift_residuals_raw[:5]:
+            trap_chip_parts.append(
+                f"<span class='chip chip-red' title='{_esc(r_code)}'>✕ {_esc(kw_d)}</span>"
+            )
+        if len(drift_residuals_raw) > 5:
+            trap_chip_parts.append(f"<span class='chip chip-more'>+{len(drift_residuals_raw) - 5} 更多</span>")
+    trap_chips_html = "".join(trap_chip_parts) or "<span class='muted'>暂无</span>"
+
+    device_chips_html = _render_chips(
+        ks_meta.get("core_device_terms", []), "chip-indigo", limit=6, empty="由产品页 + D 自动生成"
+    )
+    persona_chips_html = _render_chips(
+        ks_meta.get("buyer_personas", []), "chip-sky", limit=5, empty="B2B 商用买家"
+    )
 
     episode_rows = "".join(
         f"<tr><td><code>{_esc(e['episode_id'])}</code></td><td>{_esc(e['keyword_text'])}</td>"
@@ -625,6 +697,46 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .copy-btn {{ background:#eef2ff; color:var(--indigo); border:1px solid #c7d2fe; border-radius:8px; padding:5px 12px; font-size:12px; font-weight:600; cursor:pointer; transition:all .12s; }}
   .copy-btn:hover {{ background:#e0e7ff; }}
   .ad-card ul {{ margin:10px 0 0; padding-left:18px; display:flex; flex-direction:column; gap:6px; }}
+  /* Flywheel Step Cards & Chips */
+  .step-card {{ border:1px solid var(--border); border-radius:16px; padding:18px 20px; background:#ffffff; box-shadow:0 2px 6px rgba(15,23,42,.03); display:flex; flex-direction:column; gap:14px; }}
+  .step-card.step-1 {{ border-top:4px solid #6366f1; }}
+  .step-card.step-2 {{ border-top:4px solid #10b981; }}
+  .step-card.step-3 {{ border-top:4px solid #0ea5e9; }}
+  .step-head {{ display:flex; align-items:center; gap:10px; }}
+  .step-num {{ width:26px; height:26px; border-radius:8px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:800; color:#fff; flex-shrink:0; }}
+  .step-1 .step-num {{ background:linear-gradient(135deg,#4f46e5,#818cf8); }}
+  .step-2 .step-num {{ background:linear-gradient(135deg,#059669,#34d399); }}
+  .step-3 .step-num {{ background:linear-gradient(135deg,#0284c7,#38bdf8); }}
+  .step-title {{ font-weight:700; font-size:14.5px; color:var(--text); line-height:1.3; }}
+  .kv-block {{ display:flex; flex-direction:column; gap:6px; }}
+  .kv-lbl {{ font-size:11.5px; font-weight:700; color:#64748b; letter-spacing:.01em; }}
+  .kv-val {{ font-size:13.5px; font-weight:600; color:#0f172a; }}
+  .chip-group {{ display:flex; flex-wrap:wrap; gap:6px; }}
+  .chip {{ display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:8px; font-size:12px; font-weight:500; line-height:1.3; border:1px solid transparent; }}
+  .chip-green {{ background:#ecfdf5; color:#047857; border-color:#a7f3d0; }}
+  .chip-red {{ background:#fef2f2; color:#b91c1c; border-color:#fecaca; }}
+  .chip-indigo {{ background:#eef2ff; color:#3730a3; border-color:#c7d2fe; }}
+  .chip-sky {{ background:#f0f9ff; color:#0369a1; border-color:#bae6fd; }}
+  .chip-slate {{ background:#f8fafc; color:#334155; border-color:#e2e8f0; }}
+  .chip-more {{ background:#f1f5f9; color:#64748b; border-color:#e2e8f0; font-weight:600; }}
+  .chip-fav {{ width:13px; height:13px; border-radius:3px; }}
+  .pill-green {{ background:#dcfce7; color:#15803d; }}
+  .pill-sky {{ background:#e0f2fe; color:#0369a1; }}
+  /* Seed Expansion Cards */
+  .seed-card {{ border:1px solid var(--border); border-radius:14px; padding:16px 18px; background:#ffffff; box-shadow:0 1px 3px rgba(15,23,42,.03); transition:transform .14s, box-shadow .14s; }}
+  .seed-card:hover {{ transform:translateY(-2px); box-shadow:0 8px 18px rgba(15,23,42,.06); }}
+  .seed-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid #f1f5f9; flex-wrap:wrap; }}
+  .seed-title {{ font-weight:700; font-size:14px; color:#0f172a; }}
+  .seed-badges {{ display:flex; gap:6px; align-items:center; }}
+  .seed-chip {{ display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #e2e8f0; color:#1e293b; padding:4px 10px; border-radius:8px; font-size:12px; font-weight:500; }}
+  .seed-dot {{ width:7px; height:7px; border-radius:999px; flex-shrink:0; }}
+  .dot-green {{ background:#10b981; }}
+  .dot-sky {{ background:#0ea5e9; }}
+  .dot-amber {{ background:#f59e0b; }}
+  .dot-slate {{ background:#94a3b8; }}
+  .seed-rd {{ font-style:normal; font-size:10px; font-weight:700; color:#94a3b8; margin-left:2px; }}
+  .seed-legend {{ display:flex; gap:12px; align-items:center; font-size:12px; color:#64748b; flex-wrap:wrap; }}
+  .seed-legend span {{ display:inline-flex; align-items:center; gap:5px; }}
 </style>
 </head>
 <body>
@@ -715,23 +827,49 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 
   <section id="tab-model" class="panel">
     <div class="card">
-      <h2>飞轮闭环：领域模型 <code>D v{d_ver}</code> → 知识体系 <code>KS</code> → <code>P0/P1</code> 关键词 <span class="pill">{_esc(maturity_stage)}</span></h2>
-      <p class="muted"><strong>工作流：</strong>只有大模型未知的 <code>D (A ∪ R)</code> 才会注入先验，生成完整知识体系 <code>KS</code> 并产出种子去 Google 实测；实测残差再自动反哺优化 <code>D</code>。</p>
+      <div class="card-head">
+        <h2>飞轮闭环：领域模型 <code>D v{d_ver}</code> → 知识体系 <code>KS</code> → <code>P0/P1</code> 关键词</h2>
+        <span class="pill pill-sky">{_esc(maturity_stage)}</span>
+      </div>
+      <p class="muted" style="margin:0 0 18px">领域模型 <code>D (A ∪ R)</code> 结合先验边界与 Google 实测残差驱动知识体系 <code>KS</code>，自动沉淀可投高意图词并拦截跑偏流量。</p>
       <div class="grid-3">
-        <div class="arch-item">
-          <div class="arch-title">1. Layer 0 · 知识底座与排异边界 (A)</div>
-          <div class="muted">• <strong>本体定义</strong>：{_esc(d_what_is)}<br>• <strong>排异边界 (What it is NOT)</strong>：{_esc(d_what_not)}<br>• <strong>否定规则</strong>：{len(rules)} 条（拦截 {state_counts.get('REJECTED', 0)} 词）<br>• <strong>真竞品锚点</strong>：<code>{_esc(comp_list_str)}</code></div>
+        <div class="step-card step-1">
+          <div class="step-head"><span class="step-num">01</span><div class="step-title">知识底座与排异边界 (Layer 0 · A)</div></div>
+          <div class="kv-block"><span class="kv-lbl">本体定义</span><div class="kv-val">{_esc(d_what_is)}</div></div>
+          <div class="kv-block"><span class="kv-lbl">否定防线</span><div><span class="chip chip-red">🛡️ {len(rules)} 条规则 · 已拦截 {state_counts.get('REJECTED', 0)} 废词</span></div></div>
+          <div class="kv-block"><span class="kv-lbl">排异边界 (What it is NOT)</span><div class="chip-group">{not_chips_html}</div></div>
+          <div class="kv-block"><span class="kv-lbl">真竞品锚点</span><div class="chip-group">{comp_chips_html}</div></div>
         </div>
-        <div class="arch-item">
-          <div class="arch-title">2. 领域模型 D · 实测残差 (R)</div>
-          <div class="muted">• <strong>实测高意图词</strong>：<code>{_esc(d_win)}</code><br>• <strong>实测跑偏陷阱</strong>：<code>{_esc(d_traps)}</code></div>
+        <div class="step-card step-2">
+          <div class="step-head"><span class="step-num">02</span><div class="step-title">领域模型 D · 实测残差 (R)</div></div>
+          <div class="kv-block"><span class="kv-lbl">实测高意图词（已验证）</span><div class="chip-group">{win_chips_html}</div></div>
+          <div class="kv-block"><span class="kv-lbl">实测跑偏陷阱（悬停查看拦截原因）</span><div class="chip-group">{trap_chips_html}</div></div>
         </div>
-        <div class="arch-item">
-          <div class="arch-title">3. 知识体系 KS → P0/P1 收敛</div>
-          <div class="muted">• <strong>核心设备词根</strong>：<code>{_esc(ks_devices)}</code><br>• <strong>目标买单角色</strong>：{_esc(ks_personas)}<br>• <strong>当前收敛</strong>：<b>P0 {prio_counts.get('P0', 0)} 个</b> / <b>P1 {prio_counts.get('P1', 0)} 个</b></div>
+        <div class="step-card step-3">
+          <div class="step-head"><span class="step-num">03</span><div class="step-title">知识体系 KS → P0/P1 收敛</div></div>
+          <div class="kv-block">
+            <span class="kv-lbl">当前收敛成果</span>
+            <div class="chip-group">
+              <span class="prio prio-P0" style="padding:4px 10px;font-size:12px">P0 主投 {prio_counts.get('P0', 0)} 个</span>
+              <span class="prio prio-P1" style="padding:4px 10px;font-size:12px">P1 蓝海 {prio_counts.get('P1', 0)} 个</span>
+            </div>
+          </div>
+          <div class="kv-block"><span class="kv-lbl">核心设备词根</span><div class="chip-group">{device_chips_html}</div></div>
+          <div class="kv-block"><span class="kv-lbl">目标买单角色</span><div class="chip-group">{persona_chips_html}</div></div>
         </div>
       </div>
-      <div style="margin-top:16px"><h3>种子裂变路径示例（KS 种子 → Google 实测扩词）</h3><div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示扩词树</p>'}</div></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h3>种子裂变路径示例（KS 种子 → Google 实测扩词）</h3>
+        <div class="seed-legend">
+          <span><i class="seed-dot dot-green"></i>推荐主投</span>
+          <span><i class="seed-dot dot-sky"></i>建议测试</span>
+          <span><i class="seed-dot dot-slate"></i>待筛选</span>
+          <span><i class="seed-dot dot-amber"></i>跑偏风险</span>
+        </div>
+      </div>
+      <div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示扩词树</p>'}</div>
     </div>
     <div class="card">
       <h3>人类纠正 Episode 记录（最便宜的 P0 监督信号）</h3>
