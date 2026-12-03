@@ -521,10 +521,14 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     country_bar_svg = render_country_bar_svg(countries)
     pool_donut_svg = render_pool_donut_svg(state_counts, prio_counts, total_kw)
 
-    # Build Historical Performance datasets (Winning vs Wasted Spend + Cross-Validation)
+    # Build Historical Performance datasets (Winning vs Wasted Spend + Brand vs Non-Brand Split)
+    _brand_tokens = ("fjd", "trion", "svea", "sveabot", "fj dynamics", "fjdynamics")
     hist_win_rows: list[dict[str, Any]] = []
     hist_waste_rows: list[dict[str, Any]] = []
     hist_total_clicks = 0
+    b_cnt = nb_cnt = 0
+    b_cost = nb_cost = 0.0
+    b_conv = nb_conv = 0.0
     for _score, _prio, _rd, k, _ads, _orgs in enriched_rows:
         hc = int(k.get("hist_clicks") or 0)
         hcost = float(k.get("hist_cost_micros") or 0) / 1_000_000.0
@@ -532,6 +536,16 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         if hc <= 0 and hcost <= 0 and hconv <= 0:
             continue
         hist_total_clicks += hc
+        kw_low = k["keyword_display"].lower()
+        is_brand = any(bt in kw_low for bt in _brand_tokens)
+        if is_brand:
+            b_cnt += 1
+            b_cost += hcost
+            b_conv += hconv
+        else:
+            nb_cnt += 1
+            nb_cost += hcost
+            nb_conv += hconv
         is_overlap = str(k.get("source_type") or "") not in {"google_ads_search_term", "peer_line_history"}
         item = {
             "keyword": k["keyword_display"],
@@ -542,6 +556,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
             "state": k["state"],
             "source_type": k["source_type"],
             "is_overlap": is_overlap,
+            "is_brand": is_brand,
         }
         if hconv > 0:
             hist_win_rows.append(item)
@@ -554,6 +569,21 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     hist_waste_pct = round(hist_waste_cost / hist_total_cost * 100) if hist_total_cost > 0 else 0
     hist_avg_cpl = (hist_total_cost / hist_total_conv) if hist_total_conv > 0 else 0.0
     hist_kw_total = len(hist_win_rows) + len(hist_waste_rows)
+    b_cost_pct = round(b_cost / hist_total_cost * 100) if hist_total_cost > 0 else 0
+    nb_cost_pct = max(0, 100 - b_cost_pct) if hist_total_cost > 0 else 0
+    b_conv_pct = round(b_conv / hist_total_conv * 100) if hist_total_conv > 0 else 0
+    nb_conv_pct = max(0, 100 - b_conv_pct) if hist_total_conv > 0 else 0
+    b_cpl_str = f"${b_cost / b_conv:,.1f}" if b_conv > 0 else "—"
+    nb_cpl_str = f"${nb_cost / nb_conv:,.1f}" if nb_conv > 0 else "—"
+    nb_alert_html = (
+        "<span class='badge noise'>⚠️ 拉新 0 转化，谨防泛大词烧钱</span>"
+        if (nb_cost > 0 and nb_conv == 0)
+        else (
+            "<span class='badge comp'>✅ 非品牌拉新已跑出转化</span>"
+            if nb_conv > 0
+            else "<span class='pill'>暂无拉新花费</span>"
+        )
+    )
     hist_win_svg = render_hist_win_svg(hist_win_rows)
     hist_waste_svg = render_hist_waste_svg(hist_waste_rows)
 
@@ -585,25 +615,27 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         )
 
     win_table_rows = "".join(
-        f"<tr>"
-        f"<td><strong>{_esc(r['keyword'])}</strong>"
+        f"<tr class='hist-row' data-brand='{'brand' if r['is_brand'] else 'nonbrand'}'>"
+        f"<td><strong>{_esc(r['keyword'])}</strong> "
+        f"<span class='pill {'pill-indigo' if r['is_brand'] else 'pill-sky'}'>{'品牌词' if r['is_brand'] else '非品牌'}</span>"
         f"{' <span class=\"badge comp\">调研×历史双命中</span>' if r['is_overlap'] else ''}</td>"
         f"<td class='num'>{r['clicks']}</td>"
         f"<td class='num'>${r['cost']:.2f}</td>"
         f"<td class='num'><b style='color:#059669'>{r['conv']:.1f}</b></td>"
         f"<td class='num'><b>${r['cpl']:.1f}</b></td>"
         f"</tr>"
-        for r in hist_win_rows[:25]
+        for r in hist_win_rows[:30]
     )
     waste_table_rows = "".join(
-        f"<tr>"
-        f"<td><strong>{_esc(r['keyword'])}</strong>"
+        f"<tr class='hist-row' data-brand='{'brand' if r['is_brand'] else 'nonbrand'}'>"
+        f"<td><strong>{_esc(r['keyword'])}</strong> "
+        f"<span class='pill {'pill-indigo' if r['is_brand'] else 'pill-sky'}'>{'品牌词' if r['is_brand'] else '非品牌'}</span>"
         f"{' <span class=\"badge noise\">⚠️ 调研词历史烧钱</span>' if r['is_overlap'] else ''}</td>"
         f"<td class='num'>{r['clicks']}</td>"
         f"<td class='num'><b style='color:#dc2626'>${r['cost']:.2f}</b></td>"
         f"<td class='num'><span class='badge noise'>0 转化</span></td>"
         f"</tr>"
-        for r in hist_waste_rows[:25]
+        for r in hist_waste_rows[:30]
     )
     copy_win_kws = "\n".join(f"[{r['keyword']}]" for r in hist_win_rows[:30])
     copy_waste_kws = "\n".join(r["keyword"] for r in hist_waste_rows[:30])
@@ -837,6 +869,19 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
   .hist-banner-direct {{ background:linear-gradient(90deg,#ecfdf5,#f0fdf4); border-color:#a7f3d0; color:#065f46; }}
   .hist-banner-peer {{ background:linear-gradient(90deg,#eef2ff,#f0f9ff); border-color:#c7d2fe; color:#312e81; }}
   .hist-banner-empty {{ background:#f8fafc; border-color:#e2e8f0; color:#334155; }}
+  .pill-indigo {{ background:#eef2ff; color:#4338ca; }}
+  .brand-split-card {{ background:#ffffff; border:1px solid var(--border); border-radius:16px; padding:18px 20px; box-shadow:0 2px 6px rgba(15,23,42,.03); }}
+  .split-brand {{ border-left:4px solid #6366f1; }}
+  .split-nonbrand {{ border-left:4px solid #0ea5e9; }}
+  .split-metrics {{ display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin:12px 0 10px; }}
+  .split-box {{ background:#f8fafc; border:1px solid #edf2f7; border-radius:10px; padding:10px 12px; }}
+  .split-box span {{ display:block; font-size:11px; color:var(--muted); }}
+  .split-box b {{ font-size:17px; color:#0f172a; font-variant-numeric:tabular-nums; }}
+  .hist-filter-bar {{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:10px 16px; margin-bottom:18px; }}
+  .hf-group {{ display:flex; gap:6px; flex-wrap:wrap; }}
+  .hf-btn {{ background:#f1f5f9; color:#475569; border:1px solid transparent; border-radius:8px; padding:6px 14px; font-size:12.5px; font-weight:600; cursor:pointer; transition:all .14s; }}
+  .hf-btn:hover {{ background:#e2e8f0; color:#0f172a; }}
+  .hf-btn.active {{ background:var(--indigo); color:#ffffff; box-shadow:0 2px 6px rgba(79,70,229,.28); }}
 </style>
 </head>
 <body>
@@ -948,6 +993,44 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         <div class="kpi-top"><span class="label">0 转化烧钱浪费</span><span class="kpi-ico ico-rose">🔥</span></div>
         <div class="val" style="color:var(--rose)">${hist_waste_cost:,.2f}</div>
         <div class="sub">占总花费 {hist_waste_pct}% · 涉及 {len(hist_waste_rows)} 个词</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="brand-split-card split-brand">
+        <div class="card-head">
+          <h3>🏷️ 品牌词收割 (Brand · 含 FJD / Trion / Svea)</h3>
+          <span class="pill pill-indigo">{b_cnt} 词 · 占花费 {b_cost_pct}%</span>
+        </div>
+        <div class="split-metrics">
+          <div class="split-box"><span>品牌花费</span><b>${b_cost:,.2f}</b></div>
+          <div class="split-box"><span>品牌转化</span><b style="color:var(--emerald)">{b_conv:.1f} <small class="muted">({b_conv_pct}%)</small></b></div>
+          <div class="split-box"><span>品牌 CPL</span><b>{b_cpl_str}</b></div>
+        </div>
+        <div class="bar-bg"><div class="bar-fill" style="width:{b_cost_pct}%"></div></div>
+        <div class="muted" style="margin-top:8px">衡量官网/社媒/展会种草后的品牌搜索收割效率，应单独建 Brand 系列控预算防守。</div>
+      </div>
+      <div class="brand-split-card split-nonbrand">
+        <div class="card-head">
+          <h3>🚀 非品牌拉新 (Non-Brand · 行业通用词 / 竞品词)</h3>
+          {nb_alert_html}
+        </div>
+        <div class="split-metrics">
+          <div class="split-box"><span>拉新花费</span><b>${nb_cost:,.2f}</b></div>
+          <div class="split-box"><span>拉新转化</span><b style="color:{'var(--emerald)' if nb_conv > 0 else 'var(--rose)'}">{nb_conv:.1f} <small class="muted">({nb_conv_pct}%)</small></b></div>
+          <div class="split-box"><span>拉新 CPL</span><b>{nb_cpl_str}</b></div>
+        </div>
+        <div class="bar-bg"><div class="bar-fill tier2" style="width:{nb_cost_pct}%"></div></div>
+        <div class="muted" style="margin-top:8px">衡量真实新客获取能力（共 {nb_cnt} 词 · 占花费 {nb_cost_pct}%），严禁和品牌词混算掩盖泛词烧钱。</div>
+      </div>
+    </div>
+
+    <div class="hist-filter-bar">
+      <div style="font-size:13px;font-weight:700;color:#0f172a">🔎 红黑榜明细一键拆账筛选</div>
+      <div class="hf-group">
+        <button class="hf-btn active" onclick="filterHistBrand('all', this)">全部历史词 ({hist_kw_total})</button>
+        <button class="hf-btn" onclick="filterHistBrand('nonbrand', this)">🚀 仅看非品牌拉新 ({nb_cnt})</button>
+        <button class="hf-btn" onclick="filterHistBrand('brand', this)">🏷️ 仅看品牌词 ({b_cnt})</button>
       </div>
     </div>
 
@@ -1139,6 +1222,14 @@ function showTab(id, btn) {{
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.getElementById('tab-' + id).classList.add('active');
   btn.classList.add('active');
+}}
+function filterHistBrand(mode, btn) {{
+  document.querySelectorAll('.hf-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('#tab-history tr.hist-row').forEach(tr => {{
+    const b = tr.getAttribute('data-brand');
+    tr.style.display = (mode === 'all' || b === mode) ? '' : 'none';
+  }});
 }}
 function filterRows() {{
   const q = document.getElementById('qFilter').value.toLowerCase();
