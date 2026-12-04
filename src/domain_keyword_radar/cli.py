@@ -34,7 +34,7 @@ from .google_ads import (
 from .google_audit import audit_mcc_accounts, save_audit_to_pool
 from .market_probe import probe_markets
 from .odoo_crm import fetch_odoo_window_data, load_odoo_api_key, save_crm_to_pool, summarize_product_crm
-from .ops_export import export_ops_csv_pack
+from .ops_export import export_ops_csv_pack, export_ops_workbook_xlsx
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
 from .sop_bridge import (
@@ -1025,6 +1025,15 @@ def cmd_export_ops_csv(args: argparse.Namespace) -> None:
                     daily_budget_usd=float(args.daily_budget),
                     max_keywords=int(args.max_keywords),
                 )
+                if args.xlsx:
+                    xlsx_path = os.path.join(res["pack_dir"], f"投放执行工作簿_{gl.upper()}.xlsx")
+                    res["xlsx"] = export_ops_workbook_xlsx(
+                        pool=pool,
+                        out_xlsx=xlsx_path,
+                        gl=gl,
+                        daily_budget_usd=float(args.daily_budget),
+                        semrush_dir=args.semrush_dir or None,
+                    )
                 results.append(res)
         finally:
             pool.close()
@@ -1253,6 +1262,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ops.add_argument("--start-date", default="2024-11-27")
     p_ops.add_argument("--end-date", default="2026-12-04")
     p_ops.add_argument("--campaign-contains", default="")
+    p_ops.add_argument("--xlsx", action="store_true", help="Also generate a formatted 8-sheet Excel workbook (.xlsx)")
+    p_ops.add_argument("--semrush-dir", default="", help="Optional folder containing colleague Semrush/Google Ads raw exports to fuse")
     p_ops.set_defaults(func=cmd_export_ops_csv)
 
     p_ctx = sub.add_parser(

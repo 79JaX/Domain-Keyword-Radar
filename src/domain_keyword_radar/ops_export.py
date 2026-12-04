@@ -608,3 +608,502 @@ def export_ops_csv_pack(
         "history_keywords": len(kw_csv_rows),
         "files": [str(f_strategy), str(f_exec), str(f_neg), str(f_st), str(f_kw)],
     }
+
+
+def _parse_float(val: Any) -> float:
+    if val is None:
+        return 0.0
+    s = str(val).strip().replace(",", "").replace("%", "").replace("$", "").replace("US", "")
+    if not s or s in ("--", "-", "N/A"):
+        return 0.0
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+
+def _parse_int(val: Any) -> int:
+    return int(round(_parse_float(val)))
+
+
+def _read_gads_tsv(path: Path) -> list[dict[str, str]]:
+    """Read Google Ads UTF-16 TSV export (skipping 2 title rows)."""
+    if not path.exists():
+        return []
+    for enc in ("utf-16", "utf-8-sig", "utf-8", "gb18030"):
+        try:
+            with path.open("r", encoding=enc, newline="") as f:
+                lines = f.readlines()
+            if len(lines) < 4:
+                return []
+            header_idx = 0
+            for idx, line in enumerate(lines[:5]):
+                if "\t" in line and ("广告系列" in line or "搜索字词" in line or "搜索广告关键字" in line):
+                    header_idx = idx
+                    break
+            reader = csv.DictReader(lines[header_idx:], delimiter="\t")
+            return [dict(r) for r in reader if r]
+        except Exception:
+            continue
+    return []
+
+
+def _read_semrush_dir(semrush_dir: Path) -> dict[str, Any]:
+    """Ingest colleague's Semrush CA xlsx files, competitor CSVs, and Google Ads CA exports."""
+    import openpyxl
+
+    data: dict[str, Any] = {
+        "ca_search_terms": [],
+        "ca_keywords": [],
+        "ca_campaigns": [],
+        "semrush_ca": [],
+        "competitor_organic": [],
+    }
+    if not semrush_dir.exists():
+        return data
+
+    # 1. Google Ads CA Search Terms
+    st_file = semrush_dir / "加拿大搜索字词报告.csv"
+    st_agg: dict[str, dict[str, Any]] = {}
+    for r in _read_gads_tsv(st_file):
+        term = (r.get("搜索字词") or "").strip()
+        if not term or term.startswith("总计"):
+            continue
+        norm = _norm_kw(term)
+        cur = st_agg.setdefault(
+            norm,
+            {"norm": norm, "term": term, "clicks": 0, "impr": 0, "cost": 0.0, "conv": 0.0, "camps": set(), "ags": set()},
+        )
+        cur["clicks"] += _parse_int(r.get("点击次数"))
+        cur["impr"] += _parse_int(r.get("展示次数"))
+        cur["cost"] += _parse_float(r.get("费用"))
+        cur["conv"] += _parse_float(r.get("转化次数"))
+        if r.get("广告系列"):
+            cur["camps"].add(r["广告系列"].strip())
+        if r.get("广告组"):
+            cur["ags"].add(r["广告组"].strip())
+    data["ca_search_terms"] = sorted(
+        [
+            {
+                "norm": v["norm"],
+                "term": v["term"],
+                "clicks": v["clicks"],
+                "impr": v["impr"],
+                "cost": round(v["cost"], 2),
+                "conv": round(v["conv"], 2),
+                "camps": "; ".join(sorted(v["camps"])),
+                "ags": "; ".join(sorted(v["ags"])),
+            }
+            for v in st_agg.values()
+        ],
+        key=lambda x: (-x["conv"], -x["clicks"], -x["cost"]),
+    )
+
+    # 2. Google Ads CA Keywords
+    kw_file = semrush_dir / "加拿大搜索广告关键字.csv"
+    kw_agg: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in _read_gads_tsv(kw_file):
+        kw = (r.get("搜索广告关键字") or "").strip()
+        if not kw or kw.startswith("总计"):
+            continue
+        norm = _norm_kw(kw)
+        mt = (r.get("搜索关键字匹配类型") or "未知").strip()
+        key = (norm, mt)
+        cur = kw_agg.setdefault(
+            key,
+            {"norm": norm, "mt": mt, "clicks": 0, "impr": 0, "cost": 0.0, "conv": 0.0, "statuses": set(), "camps": set()},
+        )
+        cur["clicks"] += _parse_int(r.get("点击次数"))
+        cur["impr"] += _parse_int(r.get("展示次数"))
+        cur["cost"] += _parse_float(r.get("费用"))
+        cur["conv"] += _parse_float(r.get("转化次数"))
+        if r.get("搜索广告关键字状态"):
+            cur["statuses"].add(r["搜索广告关键字状态"].strip())
+        if r.get("广告系列"):
+            cur["camps"].add(r["广告系列"].strip())
+    data["ca_keywords"] = sorted(
+        [
+            {
+                "norm": v["norm"],
+                "mt": v["mt"],
+                "clicks": v["clicks"],
+                "impr": v["impr"],
+                "cost": round(v["cost"], 2),
+                "conv": round(v["conv"], 2),
+                "status": "; ".join(sorted(v["statuses"])),
+                "camps": "; ".join(sorted(v["camps"])),
+            }
+            for v in kw_agg.values()
+        ],
+        key=lambda x: (-x["conv"], -x["clicks"], -x["cost"]),
+    )
+
+    # 3. Google Ads CA Campaign Performance
+    camp_file = semrush_dir / "加拿大广告系列效果.csv"
+    camp_agg: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in _read_gads_tsv(camp_file):
+        c_name = (r.get("广告系列") or "").strip()
+        ag_name = (r.get("广告组") or "").strip()
+        if not c_name or c_name.startswith("总计"):
+            continue
+        key = (c_name, ag_name)
+        cur = camp_agg.setdefault(
+            key,
+            {"campaign": c_name, "ad_group": ag_name, "clicks": 0, "impr": 0, "cost": 0.0, "conv": 0.0},
+        )
+        cur["clicks"] += _parse_int(r.get("点击次数"))
+        cur["impr"] += _parse_int(r.get("展示次数"))
+        cur["cost"] += _parse_float(r.get("费用"))
+        cur["conv"] += _parse_float(r.get("转化次数"))
+    data["ca_campaigns"] = sorted(
+        [
+            {
+                "campaign": v["campaign"],
+                "ad_group": v["ad_group"],
+                "clicks": v["clicks"],
+                "impr": v["impr"],
+                "cost": round(v["cost"], 2),
+                "conv": round(v["conv"], 2),
+                "cpl": round(v["cost"] / v["conv"], 2) if v["conv"] > 0 else None,
+            }
+            for v in camp_agg.values()
+            if v["cost"] > 0 or v["clicks"] > 0 or v["conv"] > 0
+        ],
+        key=lambda x: (-x["cost"], -x["conv"]),
+    )
+
+    # 4. Semrush CA .xlsx files
+    for xlsx_path in sorted(semrush_dir.glob("*_ca_*.xlsx")):
+        source_tag = xlsx_path.name.split("_all-keywords")[0]
+        wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+        ws = wb.active
+        rows_iter = ws.iter_rows(values_only=True)
+        hdrs = [str(c or "").strip() for c in next(rows_iter, ())]
+        cpc_col = next((i for i, h in enumerate(hdrs) if h.startswith("CPC")), -1)
+        cpc_ccy = "CAD" if (cpc_col >= 0 and "CAD" in hdrs[cpc_col]) else "USD"
+        idx_kw = hdrs.index("Keyword") if "Keyword" in hdrs else 0
+        idx_intent = hdrs.index("Intent") if "Intent" in hdrs else -1
+        idx_vol = hdrs.index("Volume") if "Volume" in hdrs else -1
+        idx_kd = hdrs.index("Keyword Difficulty") if "Keyword Difficulty" in hdrs else -1
+        idx_cd = hdrs.index("Competitive Density") if "Competitive Density" in hdrs else -1
+        for row in rows_iter:
+            kw = str(row[idx_kw] or "").strip() if idx_kw < len(row) else ""
+            if not kw:
+                continue
+            data["semrush_ca"].append(
+                {
+                    "keyword": kw,
+                    "norm": _norm_kw(kw),
+                    "intent": str(row[idx_intent] or "").strip() if idx_intent >= 0 and idx_intent < len(row) else "",
+                    "volume": _parse_int(row[idx_vol]) if idx_vol >= 0 and idx_vol < len(row) else 0,
+                    "cpc": round(_parse_float(row[cpc_col]), 2) if cpc_col >= 0 and cpc_col < len(row) else 0.0,
+                    "currency": cpc_ccy,
+                    "kd": _parse_int(row[idx_kd]) if idx_kd >= 0 and idx_kd < len(row) and row[idx_kd] is not None else "",
+                    "comp_density": round(_parse_float(row[idx_cd]), 2) if idx_cd >= 0 and idx_cd < len(row) else 0.0,
+                    "source": source_tag,
+                }
+            )
+        wb.close()
+
+    # 5. Competitor Organic CSVs (Ag Leader / CHCNAV)
+    for csv_path in sorted(semrush_dir.glob("自然搜索关键词_*.csv")):
+        comp_name = "Ag Leader" if "agleader" in csv_path.name.lower() else ("CHCNAV" if "chcnav" in csv_path.name.lower() else csv_path.stem)
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                kw = (r.get("关键词") or "").strip()
+                norm = _norm_kw(kw)
+                if not norm:
+                    continue
+                if not _contains_any(norm, ("steer", "autosteer", "guidance", "tractor", "rtk", "gps")):
+                    continue
+                if _contains_any(norm, ("marine", "hydrographic", "lidar", "drone", "survey")):
+                    continue
+                data["competitor_organic"].append(
+                    {
+                        "keyword": kw,
+                        "competitor": comp_name,
+                        "intent": (r.get("关键词意图") or "").strip(),
+                        "rank": _parse_int(r.get("排名")),
+                        "traffic": _parse_int(r.get("流量")),
+                        "us_volume": _parse_int(r.get("搜索量")),
+                        "url": (r.get("URL") or "").strip(),
+                    }
+                )
+    data["competitor_organic"].sort(key=lambda x: (-x["us_volume"], -x["traffic"], x["rank"]))
+    return data
+
+
+def _style_sheet(ws: Any, headers: list[str], rows: list[list[Any]], col_widths: dict[int, int] | None = None) -> None:
+    """Apply executive styling: navy header, frozen top row, auto-filter, zebra rows, wrap text."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    navy_fill = PatternFill("solid", fgColor="1E3A5F")
+    zebra_fill = PatternFill("solid", fgColor="F7FAFC")
+    p1_fill = PatternFill("solid", fgColor="DCFCE7")
+    brand_fill = PatternFill("solid", fgColor="DBEAFE")
+    prod_fill = PatternFill("solid", fgColor="FEF3C7")
+    warn_fill = PatternFill("solid", fgColor="FEE2E2")
+    thin_side = Side(style="thin", color="CBD5E1")
+    border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    header_font = Font(name="Microsoft YaHei", size=10, bold=True, color="FFFFFF")
+    body_font = Font(name="Microsoft YaHei", size=10, color="0F172A")
+    bold_font = Font(name="Microsoft YaHei", size=10, bold=True, color="0F172A")
+
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = navy_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border
+    ws.row_dimensions[1].height = 28
+
+    for r_idx, row in enumerate(rows, start=2):
+        ws.append(row)
+        ws.row_dimensions[r_idx].height = 22
+        is_zebra = (r_idx % 2 == 1)
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(row=r_idx, column=c_idx)
+            cell.font = body_font
+            cell.border = border
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            if is_zebra:
+                cell.fill = zebra_fill
+            sval = str(val or "")
+            if sval == "P1":
+                cell.fill = p1_fill
+                cell.font = bold_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif sval == "Brand":
+                cell.fill = brand_fill
+                cell.font = bold_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif sval == "Product":
+                cell.fill = prod_fill
+                cell.font = bold_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif sval.startswith("禁用") or "必加" in sval or "严禁" in sval:
+                cell.fill = warn_fill
+                cell.font = bold_font
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(rows) + 1)}"
+
+    for c_idx in range(1, len(headers) + 1):
+        letter = get_column_letter(c_idx)
+        if col_widths and c_idx in col_widths:
+            ws.column_dimensions[letter].width = col_widths[c_idx]
+        else:
+            max_len = len(str(headers[c_idx - 1])) * 1.6
+            for r_idx in range(2, min(len(rows) + 2, 60)):
+                v = str(ws.cell(row=r_idx, column=c_idx).value or "")
+                max_len = max(max_len, min(len(v) * 1.15, 48))
+            ws.column_dimensions[letter].width = max(11, min(max_len + 3, 52))
+
+
+def export_ops_workbook_xlsx(
+    pool: DomainPool,
+    out_xlsx: str | Path,
+    gl: str = "ca",
+    daily_budget_usd: float = 20.0,
+    semrush_dir: str | Path | None = None,
+    custom_exec_rows: list[list[Any]] | None = None,
+) -> dict[str, Any]:
+    """Export a polished 8-sheet senior-SEM Excel launch workbook (.xlsx)."""
+    import openpyxl
+
+    norm_gl = gl.strip().lower() or "ca"
+    product_name = str(pool.get_meta("product_name") or "Product")
+    product_url = str(pool.get_meta("product_url") or "")
+    ctx = _as_dict(pool.get_meta("business_context"))
+    dual_hist = _as_dict(pool.get_meta("ops_dual_history"))
+    odoo = _as_dict(pool.get_meta("odoo_crm_summary"))
+    audit = _as_dict(pool.get_meta("google_account_audit"))
+    acct_id = str(ctx.get("account_id") or "")
+    acct_audit = next((a for a in (audit.get("accounts") or []) if str(a.get("customer_id")) == acct_id), {})
+
+    ext = _read_semrush_dir(Path(semrush_dir)) if semrush_dir else {
+        "ca_search_terms": [],
+        "ca_keywords": [],
+        "ca_campaigns": [],
+        "semrush_ca": [],
+        "competitor_organic": [],
+    }
+
+    # Index Planner metrics from pool
+    planner_idx: dict[str, dict[str, Any]] = {}
+    for k in pool.list_keywords():
+        if (k.get("gl") or "").lower() == norm_gl:
+            n = _norm_kw(k.get("keyword_raw") or k.get("keyword_norm") or "")
+            if n:
+                planner_idx[n] = k
+
+    wb = openpyxl.Workbook()
+    # Remove default sheet
+    wb.remove(wb.active)
+
+    # Sheet 1: 01_策略总览与风控说明
+    brand_budget = round(daily_budget_usd * 0.35, 2)
+    prod_budget = round(daily_budget_usd - brand_budget, 2)
+    q4_info = acct_audit.get("q4") or {}
+    acct_q4_str = (
+        f"状态 {acct_audit.get('status', 'N/A')} | Q4花费 ${q4_info.get('cost', 0):.2f} / {q4_info.get('clicks', 0)}点击 / {q4_info.get('conv', 0)}转化 / CPC ${q4_info.get('cpc', 0):.2f}"
+        if q4_info
+        else "未拉取 Q4 账号审计"
+    )
+    odoo_str = (
+        f"Q4 非FB有效线索 {odoo.get('google_leads', 0) + odoo.get('website_leads', 0) + odoo.get('ai_assistant_leads', 0)} 条"
+        f"（Google {odoo.get('google_leads', 0)} / 官网 {odoo.get('website_leads', 0)} / AI {odoo.get('ai_assistant_leads', 0)}），"
+        f"商机 {odoo.get('opps_total', 0)} 个，跟进率 {odoo.get('follow_up_rate', 0)}%"
+        if odoo
+        else "未同步 Odoo CRM"
+    )
+    s1_rows = [
+        ["目标市场", COUNTRY_LABELS.get(norm_gl, norm_gl.upper())],
+        ["覆盖新品线", "Sveaverken F200（主力走量）/ F200 Max（12.1寸+ISOBUS高配）/ F100C RTS（无网蓝海）"],
+        ["绑定投放账号", f"{acct_id} ({ctx.get('account_label', '')})"],
+        ["账号本季度(Q4)健康度", acct_q4_str],
+        ["Odoo CRM Q4 线索闭环", odoo_str],
+        ["账户历史数据时间范围", "2024-11-27 至 2026-12-03（同事导出CA单国报表）+ 2024-11-27 至 2026-12-04（API 全账号双轨同步）"],
+        ["外部需求双数据源", "Semrush Canada（2026-12-04 导出）+ Google Ads Keyword Planner API（CA 实时库）交叉验证"],
+        ["日预算假设与结构", f"按 USD {daily_budget_usd:g}/天 制定；分为 Brand（品牌词）+ Product（产品词）两大广告组"],
+        ["建议初始预算拆分", f"Brand USD {brand_budget:g}/天（35%）；Product USD {prod_budget:g}/天（65%）；上线7-14天后按搜索量与CPL动态调整"],
+        ["组间防串线必做动作", "严禁放任内部竞价：必须在 Product 广告组添加【词组否定 sveaverken】，强制所有品牌词流量锁死在 Brand 组！"],
+        ["三型号落地页分流规则", "Brand 组内给 sveaverken f200 / f200 max / f100c rts 设置关键词级 Final URL，分别直达对应产品页，严禁全部跳转同一页面"],
+        ["出价策略与 CPC 护栏", "Google Planner 实测 auto steer for tractor 在 CA 高位 CPC 可达 $11.76！冷启动前 14 天务必使用 Maximize Clicks + Max CPC 上限 $4.00-$4.50，防止 2 次点击打穿全天预算"],
+        ["匹配方式纪律", "历史已验证转化词保留原词组/完全匹配；具体型号词与新增词默认完全匹配控流；USD 20/天预算下严禁新开广泛匹配（BROAD）"],
+        ["F100C RTS 特殊打法", "Search 端仅做品牌词精准兜底（完全匹配），不拿 $13/天 Search 预算硬砸无网超长尾词；建议另配 YouTube/Demand Gen 短视频种草"],
+        ["数据口径诚实声明", "① 历史搜索字词含多地区/多系列数据，不直接作为单一国家转化结论；② Ag Leader / CHCNAV 竞品词为美国桌面自然词，仅用于词形/主题参考，不推断加拿大付费量级"],
+        ["下一波扩国优先级", "加拿大跑通后，按 7 国 Google Planner + Odoo Q4 询盘综合排序：波兰 PL（1,600/月, CPC $0.01-$0.41）> 美国 US > 德国/奥地利 DACH > 法国/比利时"],
+    ]
+    ws1 = wb.create_sheet("01_策略总览与风控说明")
+    _style_sheet(ws1, ["项目", "融合终版说明与落地指令"], s1_rows, col_widths={1: 26, 2: 96})
+
+    # Sheet 2: 02_融合上线执行词表
+    ws2 = wb.create_sheet("02_融合上线执行词表")
+    if custom_exec_rows:
+        s2_headers = [
+            "广告组", "关键词", "推荐匹配类型", "优先级", "来源与决策", "建议落地页/URL导向",
+            "CA搜索词点击", "CA搜索词转化", "CA关键词点击", "CA关键词转化",
+            "全账号点击(5681622427)", "全账号转化(5681622427)",
+            "Semrush CA月搜", "Semrush CPC", "Google CA月搜", "Google CA高位CPC(USD)",
+            "融合入选逻辑与执行备注",
+        ]
+        _style_sheet(ws2, s2_headers, custom_exec_rows, col_widths={1: 11, 2: 32, 3: 13, 4: 9, 5: 22, 6: 36, 17: 56})
+    else:
+        # Generic fallback from pool
+        tmp_pack = export_ops_csv_pack(pool, Path(out_xlsx).parent / "_tmp_pack_meta", gl=norm_gl, daily_budget_usd=daily_budget_usd)
+        exec_csv = Path(tmp_pack["files"][1])
+        with exec_csv.open("r", encoding="utf-8-sig") as f:
+            r_list = list(csv.reader(f))
+        _style_sheet(ws2, r_list[0], r_list[1:])
+
+    # Sheet 3: 03_排除项与否词防线
+    s3_headers = ["否词层级", "排除项 / 关键词", "建议匹配", "作用域", "拦截原因与历史佐证"]
+    s3_rows = [
+        ["① 组间防串线（必加）", "sveaverken", "词组否定", "Product 广告组", "历史搜索词证实 Brand_Core 与 Product_AutoSteering 互抢品牌词，必须强制锁死在 Brand 组"],
+        ["② 账号365天实测陷阱", "blix", "词组否定", "全系列共享", "5681622427 账号 365 天实测割草机串线消耗 $26.93"],
+        ["② 账号365天实测陷阱", "farm vehicles", "词组否定", "全系列共享", "5681622427 账号 365 天实测宽泛车辆词消耗 $13.25，0 转化"],
+        ["② 账号365天实测陷阱", "smart poultry / poultry", "词组否定", "全系列共享", "5681622427 账号 365 天实测畜牧/家禽自动化串线消耗 $8.79，0 转化"],
+        ["② 账号365天实测陷阱", "nimbo / alva / thor / s100 / fms", "词组否定", "全系列共享", "Sveaverken 其他产品线（割草机/扫地机/牧场软件），防止非农机自动转向流量混入"],
+        ["③ 通用弱意图排除", "tracker / tracking / gps tracker", "词组否定", "全系列共享", "资产定位/防盗追踪意图，不等同于拖拉机自动转向控制"],
+        ["③ 通用弱意图排除", "drone / sprayer / agras", "词组否定", "全系列共享", "农业无人机/植保喷洒设备意图，与拖拉机自动转向无关"],
+        ["③ 通用弱意图排除", "tractor for sale / used tractor / for sale near me", "词组否定", "全系列共享", "整机买卖或二手拖拉机采购意图，不是导航改装套件"],
+        ["③ 通用弱意图排除", "free / app / iphone / android / manual / pdf / jobs", "词组否定", "全系列共享", "免费手机 App（历史展示11次0转化）、售后说明书或求职流量"],
+        ["④ 竞品品牌排除", "trimble / john deere / ag leader / raven / teejet / topcon / chcnav / fieldbee / outback / wheelman", "词组否定", "全系列共享", "USD 20/天 小预算先聚焦自有品牌与通用产品词，不做高价竞品词消耗"],
+        ["⑤ 投放规则禁止", "broad match（广泛匹配）", "规则禁止", "所有新开广告组", "严禁新开广泛匹配，避免触发 $10-$35 天价垃圾点击与非目标语种串线"],
+    ]
+    ws3 = wb.create_sheet("03_排除项与否词防线")
+    _style_sheet(ws3, s3_headers, s3_rows, col_widths={1: 22, 2: 46, 3: 13, 4: 18, 5: 56})
+
+    # Sheet 4: 04_历史搜索字词明细
+    ws4 = wb.create_sheet("04_历史搜索字词明细")
+    st_src = ext["ca_search_terms"] if ext["ca_search_terms"] else [
+        {
+            "norm": r.get("norm", ""),
+            "term": r.get("search_term", ""),
+            "clicks": r.get("clicks", 0),
+            "impr": r.get("impressions", 0),
+            "cost": r.get("cost_usd", 0.0),
+            "conv": r.get("conversions", 0.0),
+            "camps": "; ".join(r.get("campaigns") or []),
+            "ags": "; ".join(r.get("ad_groups") or []),
+        }
+        for r in (dual_hist.get("search_terms") or [])
+    ]
+    s4_rows = [[r["norm"], r["term"], r["clicks"], r["impr"], r["cost"], r["conv"], r["camps"], r["ags"]] for r in st_src[:500]]
+    _style_sheet(ws4, ["norm", "搜索字词", "点击", "展示", "花费USD", "转化", "涉及广告系列", "涉及广告组"], s4_rows, col_widths={1: 28, 2: 30, 7: 44, 8: 36})
+
+    # Sheet 5: 05_历史关键词明细
+    ws5 = wb.create_sheet("05_历史关键词明细")
+    kw_src = ext["ca_keywords"] if ext["ca_keywords"] else [
+        {
+            "norm": r.get("norm", ""),
+            "mt": _fmt_match_types(r.get("match_types") or []),
+            "clicks": r.get("clicks", 0),
+            "impr": r.get("impressions", 0),
+            "cost": r.get("cost_usd", 0.0),
+            "conv": r.get("conversions", 0.0),
+            "status": _fmt_statuses(r.get("statuses") or []),
+            "camps": "; ".join(r.get("campaigns") or []),
+        }
+        for r in (dual_hist.get("keywords") or [])
+    ]
+    s5_rows = [[r["norm"], r["mt"], r["clicks"], r["impr"], r["cost"], r["conv"], r["status"], r["camps"]] for r in kw_src[:500]]
+    _style_sheet(ws5, ["标准化关键词", "历史匹配类型", "点击", "展示", "花费USD", "转化", "关键词状态", "涉及广告系列"], s5_rows, col_widths={1: 30, 2: 18, 7: 16, 8: 44})
+
+    # Sheet 6: 06_Semrush与Planner词库
+    ws6 = wb.create_sheet("06_Semrush与Planner词库")
+    s6_rows = []
+    for r in ext["semrush_ca"]:
+        pk = planner_idx.get(r["norm"], {})
+        g_vol = pk.get("search_volume") if pk.get("search_volume") is not None else ""
+        g_low = round(pk["low_cpc_micros"] / 1e6, 2) if pk.get("low_cpc_micros") else ""
+        g_high = round(pk["cpc_micros"] / 1e6, 2) if pk.get("cpc_micros") else ""
+        s6_rows.append([r["keyword"], r["intent"], r["volume"], r["cpc"], r["currency"], r["kd"], r["comp_density"], r["source"], g_vol, g_low, g_high])
+    if not s6_rows:
+        for n, pk in planner_idx.items():
+            s6_rows.append([
+                pk.get("keyword_raw") or n, "", "", "", "", "", "", "Google Planner",
+                pk.get("search_volume") or "",
+                round(pk["low_cpc_micros"] / 1e6, 2) if pk.get("low_cpc_micros") else "",
+                round(pk["cpc_micros"] / 1e6, 2) if pk.get("cpc_micros") else "",
+            ])
+    _style_sheet(
+        ws6,
+        ["关键词", "Semrush意图", "Semrush CA月搜", "Semrush CPC", "币种", "KD", "竞争密度", "Semrush来源词表", f"Google({norm_gl.upper()})月搜", "Google低位CPC(USD)", "Google高位CPC(USD)"],
+        s6_rows,
+        col_widths={1: 34, 2: 20, 8: 22},
+    )
+
+    # Sheet 7: 07_竞品自然词参考
+    ws7 = wb.create_sheet("07_竞品自然词参考")
+    s7_rows = [[r["keyword"], r["competitor"], r["intent"], r["rank"], r["traffic"], r["us_volume"], r["url"]] for r in ext["competitor_organic"][:300]]
+    _style_sheet(ws7, ["关键词", "竞品", "意图", "美国自然排名", "美国自然流量估算", "美国月搜索量", "排名URL"], s7_rows, col_widths={1: 34, 2: 14, 3: 16, 7: 56})
+
+    # Sheet 8: 08_系列效果与Odoo闭环
+    ws8 = wb.create_sheet("08_系列效果与Odoo闭环")
+    s8_rows = [
+        [r["campaign"], r["ad_group"], r["clicks"], r["impr"], r["cost"], r["conv"], r["cpl"] if r["cpl"] is not None else "—"]
+        for r in ext["ca_campaigns"]
+    ]
+    s8_rows.append(["", "", "", "", "", "", ""])
+    s8_rows.append(["【Odoo CRM Q4 农机线线索分布（剔除Facebook）】", "国家", "非FB线索数", "说明", "", "", ""])
+    for tc in (odoo.get("top_countries") or []):
+        s8_rows.append(["Odoo CRM Q4 (2026-10-01~12-04)", tc.get("country", ""), tc.get("count", 0), "官网/Google/AI 真实留资，建议纳入下一波扩国观察", "", "", ""])
+    _style_sheet(ws8, ["广告系列 / 模块", "广告组 / 国家", "点击 / 线索数", "展示 / 备注", "花费USD", "转化", "CPL(USD)"], s8_rows, col_widths={1: 48, 2: 28, 4: 34})
+
+    out_path = Path(out_xlsx)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(str(out_path))
+    return {
+        "xlsx": str(out_path),
+        "sheets": wb.sheetnames,
+        "sheet_count": len(wb.sheetnames),
+        "ca_search_terms": len(s4_rows),
+        "ca_keywords": len(s5_rows),
+        "semrush_rows": len(s6_rows),
+        "competitor_rows": len(s7_rows),
+    }
