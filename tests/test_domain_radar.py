@@ -535,6 +535,46 @@ class DomainRadarTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_google_audit_and_launch_blueprint(self) -> None:
+        from domain_keyword_radar.google_audit import audit_google_ads_account, build_launch_blueprint
+
+        def fake_gaql(q: str) -> list[dict]:
+            if "FROM customer WHERE" in q:
+                return [{"metrics": {"costMicros": "2377000000", "clicks": "546", "conversions": "32.0", "allConversions": "100.0"}}]
+            if "FROM conversion_action" in q:
+                return [
+                    {"conversionAction": {"name": "Begin Checkout", "category": "BEGIN_CHECKOUT", "primaryForGoal": True, "countingType": "MANY_PER_CLICK"}},
+                    {"conversionAction": {"name": "Purchase", "category": "PURCHASE", "primaryForGoal": False, "countingType": "MANY_PER_CLICK"}},
+                ]
+            if "segments.conversion_action_name" in q:
+                return [
+                    {"segments": {"conversionActionName": "Begin Checkout", "conversionActionCategory": "BEGIN_CHECKOUT"}, "metrics": {"conversions": "21.0", "allConversions": "43.0"}},
+                    {"segments": {"conversionActionName": "Purchase", "conversionActionCategory": "PURCHASE"}, "metrics": {"conversions": "0.0", "allConversions": "2.0"}},
+                ]
+            if "FROM search_term_view" in q:
+                return [
+                    {"campaign": {"name": "Brand-R3"}, "searchTermView": {"searchTerm": "fjd trion c1"}, "segments": {"searchTermMatchType": "PHRASE"}, "metrics": {"clicks": "10", "costMicros": "55000000", "conversions": "1"}},
+                    {"campaign": {"name": "Product-R3"}, "searchTermView": {"searchTerm": "fjd trion c1"}, "segments": {"searchTermMatchType": "NEAR_PHRASE"}, "metrics": {"clicks": "1", "costMicros": "14000000", "conversions": "0"}},
+                ]
+            return []
+
+        audit = audit_google_ads_account("3699224299", label="store.fjdtrion", gaql_fn=fake_gaql)
+        self.assertEqual(audit["status"], "WARN_ACTIVE")
+        self.assertTrue(audit["conversion_flags"]["many_per_click_primary"])
+        self.assertTrue(audit["conversion_flags"]["purchase_secondary"])
+        self.assertEqual(audit["st_q4"]["overlap_count"], 1)
+        self.assertEqual(audit["st_q4"]["high_cpc_count"], 1)
+
+        bp = build_launch_blueprint(
+            product_name="FJD Trion C1",
+            countries=[{"gl": "us", "tier": "Tier 1 · 优先主投"}, {"gl": "de", "tier": "Tier 2 · 放量测试"}],
+            keywords=[{"keyword_display": "indoor lidar scanner", "state": "HIGH_FIT", "cpc_micros": 4_000_000}],
+            rules=[{"pattern": "free"}],
+        )
+        self.assertEqual(len(bp["campaigns"]), 3)
+        self.assertIn("v4e", bp["cross_model_negs"])
+        self.assertGreater(bp["max_cpc_cap"], 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

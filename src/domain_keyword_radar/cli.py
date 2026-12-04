@@ -30,6 +30,7 @@ from .google_ads import (
     load_google_ads_config,
     sync_google_ads_ideas_to_pool,
 )
+from .google_audit import audit_mcc_accounts, save_audit_to_pool
 from .market_probe import probe_markets
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
@@ -979,6 +980,20 @@ def cmd_run_doc(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_audit_accounts(args: argparse.Namespace) -> None:
+    cfg = load_google_ads_config(args.env_file)
+    if cfg is None:
+        raise SystemExit(f"Google Ads config not found in {args.env_file}")
+    report = audit_mcc_accounts(cfg, q4_start=args.q4_start)
+    for db_path in args.dbs:
+        pool = DomainPool(db_path)
+        try:
+            save_audit_to_pool(pool, report)
+        finally:
+            pool.close()
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="domain-radar",
@@ -1116,6 +1131,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ppack.add_argument("--out", required=True)
     p_ppack.add_argument("--daily-budget", default="$10/day")
     p_ppack.set_defaults(func=cmd_portfolio_build_pack)
+
+    p_aud_mcc = sub.add_parser(
+        "audit-accounts",
+        help="Run Google Ads MCC health & Q4 trend audit and save to product DB(s)",
+    )
+    p_aud_mcc.add_argument("--dbs", nargs="+", required=True)
+    p_aud_mcc.add_argument("--env-file", default=".env")
+    p_aud_mcc.add_argument("--q4-start", default="2026-10-01")
+    p_aud_mcc.set_defaults(func=cmd_audit_accounts)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),

@@ -15,6 +15,7 @@ from .dashboard_visuals import (
     render_pool_donut_svg,
 )
 from .evaluator import compute_keyword_priority, extract_competitor_stems, matches_competitor_brand
+from .google_audit import build_launch_blueprint
 from .market_probe import refresh_country_profiles_from_pool
 from .pools import DomainPool
 
@@ -644,6 +645,69 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         if hist_total_conv > 0
         else (" · 同线参考" if hist_mode == "peer_line" else "")
     )
+    bp = build_launch_blueprint(
+        product_name=product_name,
+        countries=countries,
+        keywords=keywords,
+        rules=rules,
+        history_source=history_source,
+        hist_total_cost=hist_total_cost,
+        hist_total_conv=hist_total_conv,
+    )
+    bp_split_html = "".join(
+        f"<div class='arch-item' style='border-left:4px solid var(--indigo)'>"
+        f"<div class='ad-head'><div class='arch-title'>{_esc(s['bucket'])}</div><span class='prio prio-P0'>{_esc(s['share'])}</span></div>"
+        f"<div class='muted'>{_esc(s['goal'])}</div></div>"
+        for s in bp["budget_split"]
+    )
+    bp_camp_rows = "".join(
+        f"<tr>"
+        f"<td><strong>{_esc(c['name'])}</strong><div class='muted'>{_esc(c['role'])}</div></td>"
+        f"<td><code>{_esc(c['match'])}</code></td>"
+        f"<td class='muted'>{_esc(c['bidding'])}</td>"
+        f"<td class='muted'>{_esc(c['negatives'])}</td>"
+        f"<td><span class='pill'>{_esc(c['seed_count'])}</span></td>"
+        f"</tr>"
+        for c in bp["campaigns"]
+    )
+    bp_check_html = "".join(
+        f"<div class='arch-item'><div class='arch-title'>✅ {_esc(ch['item'])}</div>"
+        f"<div class='muted'>{_esc(ch['detail'])}</div></div>"
+        for ch in bp["checklist"]
+    )
+
+    google_audit = pool.get_meta("google_audit", {}) or {}
+    audit_accounts = google_audit.get("accounts", []) or []
+    audit_date = google_audit.get("audited_at", "")
+    audit_rows = []
+    for a in audit_accounts:
+        st = a.get("status", "HEALTHY")
+        st_badge = (
+            "<span class='badge noise'>⚠️ Q4 放量调优</span>"
+            if st == "WARN_ACTIVE"
+            else (
+                "<span class='badge ad'>🟡 Q4 存在互抢</span>"
+                if st == "WARN_OVERLAP"
+                else ("<span class='badge org'>⏸️ Q4 已暂停</span>" if st == "PAUSED" else "<span class='badge comp'>🟢 Q4 健康</span>")
+            )
+        )
+        full_s = a.get("full", {})
+        q4_s = a.get("q4", {})
+        st_q4 = a.get("st_q4", {})
+        finds = "<br>".join(f"• {_esc(f)}" for f in a.get("findings", [])) or "暂无异常"
+        acts = "<br>".join(f"→ {_esc(act)}" for act in a.get("actions", [])) or "维持当前配置"
+        q4_cpl_str = f"${q4_s['cpl']:.1f}" if q4_s.get("cpl") else "—"
+        audit_rows.append(
+            f"<tr>"
+            f"<td><strong>{_esc(a.get('label', ''))}</strong><div class='muted'><code>{_esc(a.get('customer_id', ''))}</code></div><div style='margin-top:4px'>{st_badge}</div></td>"
+            f"<td class='num'>${full_s.get('cost', 0):,.0f}<div class='muted'>{full_s.get('conv', 0):.0f} 转化</div></td>"
+            f"<td class='num'><b>${q4_s.get('cost', 0):,.0f}</b><div class='muted'>CPL {q4_cpl_str}</div></td>"
+            f"<td class='num'><b>{st_q4.get('overlap_count', 0)}</b> 词<div class='muted'>≥$8: {st_q4.get('high_cpc_count', 0)} 个</div></td>"
+            f"<td class='muted' style='line-height:1.5'>{finds}</td>"
+            f"<td class='muted' style='line-height:1.5;color:#1e293b'>{acts}</td>"
+            f"</tr>"
+        )
+    audit_table_html = "".join(audit_rows)
     if vis["image_uri"]:
         if vis["scene_uri"]:
             hero_media_html = (
@@ -897,7 +961,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       <button class="tab" onclick="showTab('model', this)">3. 产品领域模型</button>
       <button class="tab" onclick="showTab('kw', this)">4. 关键词与证据链</button>
       <button class="tab" onclick="showTab('ads', this)">5. 实际投放词包</button>
-      <button class="tab" onclick="showTab('strategy', this)">6. Google 投放策略</button>
+      <button class="tab" onclick="showTab('strategy', this)">6. 投放蓝图与账号体检</button>
     </div>
   </div>
 </header>
@@ -1196,22 +1260,58 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     </div>
   </section>
 
-  <section id="tab-strategy" class="panel card">
-    <h2>Google Ads 分阶段投放策略</h2>
-    <p><strong>数据状态：</strong>{_esc(strategy_note)}</p>
-    <div class="grid-3">
-      <div class="arch-item">
-        <div class="arch-title">Phase 1 · Tier 1 国家冷启动（第 1–14 天）</div>
-        <div class="muted">优先国家：<code>{_esc(tier1_list)}</code><br>只开 <code>[Exact]</code> 和 <code>"Phrase"</code>，严禁 Broad Match；出价用 <em>Maximize Clicks + CPC 上限</em>，先拿真实 Search Terms。</div>
+  <section id="tab-strategy" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2>🚀 {_esc(product_name)} · Google Ads 完整投放执行蓝图（Google 专属预算与红线）</h2>
+        <span class="pill pill-indigo">不混用 Meta 预算 · 独立核算</span>
       </div>
-      <div class="arch-item">
-        <div class="arch-title">Phase 2 · Search Terms 回流自迭代（第 14 天）</div>
-        <div class="muted">导出 Search Terms 与 Keyword Planner CSV，通过 <code>ingest-csv</code> 替换 <code>UNKNOWN</code>，跑偏词用 <code>add-rule</code> 永久沉淀进否定规则池。</div>
+      <p class="muted" style="margin:0 0 16px"><strong>数据状态：</strong>{_esc(strategy_note)}</p>
+      <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-bottom:18px">
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">Google 建议测试预算</span><span class="kpi-ico ico-indigo">💵</span></div>
+          <div class="val" style="font-size:18px">{_esc(bp['daily_budget'])}</div>
+          <div class="sub">仅统计 Google Search 渠道</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">目标线索成本 (Target CPL)</span><span class="kpi-ico ico-emerald">🎯</span></div>
+          <div class="val" style="color:var(--emerald)">{_esc(bp['target_cpl'])}</div>
+          <div class="sub">停损红线 Hard Cap: {_esc(bp['hard_cap_cpl'])}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">拉新 Max CPC 封顶</span><span class="kpi-ico ico-amber">🛡️</span></div>
+          <div class="val" style="color:var(--amber)">${bp['max_cpc_cap']:.1f}</div>
+          <div class="sub">杜绝 $17–$35 天价异常点击</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">优先放量国家</span><span class="kpi-ico ico-sky">🌍</span></div>
+          <div class="val" style="font-size:18px">{_esc(tier1_list)}</div>
+          <div class="sub">次优测试: {_esc(tier2_list)}</div>
+        </div>
       </div>
-      <div class="arch-item">
-        <div class="arch-title">Phase 3 · Tier 2 本土化复制与扩量</div>
-        <div class="muted">次优国家：<code>{_esc(tier2_list)}</code><br>用本土母语关键词独立建组并匹配对应语言落地页，达标组切换至 <em>Maximize Conversions</em>。</div>
+
+      <h3 style="margin:6px 0 12px">1. 预算结构分配（75% 拉新 / 15% 品牌防守 / 10% 次优国测试）</h3>
+      <div class="grid-3" style="margin-bottom:18px">{bp_split_html}</div>
+
+      <h3 style="margin:6px 0 12px">2. 三层隔离 Campaign 上线架构（严禁混投互抢）</h3>
+      <table style="margin-bottom:18px">
+        <thead><tr><th>系列名称与定位</th><th>匹配模式</th><th>出价策略与上限</th><th>必须配置的否定词隔离</th><th>词量准备</th></tr></thead>
+        <tbody>{bp_camp_rows}</tbody>
+      </table>
+
+      <h3 style="margin:6px 0 12px">3. 上线前转化埋点与落地页检查清单</h3>
+      <div class="grid-2">{bp_check_html}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>🩺 Google Ads 全账号健康体检与 Q4 趋势雷达</h2>
+        <span class="pill">{f'审计日期: {_esc(audit_date)}' if audit_date else '运行 audit-accounts 自动更新'}</span>
       </div>
+      {f'''<table>
+        <thead><tr><th>账号 / Q4 状态</th><th>近365天花销</th><th>Q4 花费 / CPL</th><th>Q4 互抢 / ≥$8词</th><th>核心诊断发现（含 Q4 改善）</th><th>优先调优动作</th></tr></thead>
+        <tbody>{audit_table_html}</tbody>
+      </table>''' if audit_table_html else '<p class="muted">当前库内尚未写入 MCC 全账号体检数据，运行 <code>python -m domain_keyword_radar.cli audit-accounts --dbs ...</code> 即可自动拉取 6 个活跃账号的 Q4 趋势与异常审计。</p>'}
     </div>
   </section>
 </main>
