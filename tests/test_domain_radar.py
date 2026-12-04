@@ -596,6 +596,29 @@ class DomainRadarTests(unittest.TestCase):
         self.assertEqual(len(bp["flagged_waste_in_pool"]), 1)
         self.assertIn("Q4 实测 Exact", bp["cpc_basis"])
 
+    def test_odoo_crm_summarization_excludes_facebook(self) -> None:
+        from domain_keyword_radar.odoo_crm import summarize_product_crm
+
+        leads = [
+            {"id": 1, "products_of_interest": "FJD Trion C1", "country": "美国", "channel_source": "Ads-Google", "source": "Google", "follow_up_status_label": "Followed up"},
+            {"id": 2, "products_of_interest": "FJD Trion V4e Go", "country": "德国", "channel_source": "FJ-website-trion询盘报价", "source": "", "medium": "Website", "follow_up_status_label": "To be followed up"},
+            {"id": 3, "products_of_interest": "FJD Trion P2", "country": "德国", "channel_source": "Ads-Facebook", "source": "Facebook", "follow_up_status_label": "Followed up"},
+            {"id": 4, "products_of_interest": "FJD Trion C1", "country": "美国", "channel_source": "官网", "source": "chatgpt.com", "follow_up_status_label": "Followed up"},
+        ]
+        opps = [
+            {"id": 10, "products_of_interest": "FJD Trion P2 LiDAR Scanner", "country": "德国", "channel_source": "FJ-website-trion询盘报价", "stage": "Won", "dealer_revenue": 5000.0},
+            {"id": 11, "products_of_interest": "FJD Trion V4e Go", "country": "美国", "channel_source": "Ads-Facebook", "stage": "New", "dealer_revenue": 0.0},
+        ]
+        summary = summarize_product_crm("FJD Trion C1", leads, opps, date_range="2026-10-01 ~ 2026-12-04")
+        self.assertEqual(summary["google_leads"], 1)
+        self.assertEqual(summary["website_leads"], 1)
+        self.assertEqual(summary["ai_assistant_leads"], 1)
+        self.assertEqual(summary["non_fb_leads_total"], 3)
+        self.assertEqual(summary["facebook_excluded_count"], 1)
+        self.assertEqual(summary["opps_total"], 1)
+        self.assertEqual(summary["won_count"], 1)
+        self.assertEqual(summary["dealer_revenue"], 5000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

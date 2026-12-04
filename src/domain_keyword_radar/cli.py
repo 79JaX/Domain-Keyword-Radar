@@ -32,6 +32,7 @@ from .google_ads import (
 )
 from .google_audit import audit_mcc_accounts, save_audit_to_pool
 from .market_probe import probe_markets
+from .odoo_crm import fetch_odoo_window_data, load_odoo_api_key, save_crm_to_pool, summarize_product_crm
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
 from .sop_bridge import (
@@ -994,6 +995,31 @@ def cmd_audit_accounts(args: argparse.Namespace) -> None:
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+def cmd_sync_odoo(args: argparse.Namespace) -> None:
+    api_key = load_odoo_api_key(args.odoo_env)
+    if not api_key:
+        raise SystemExit("Missing ODOO_API_KEY (pass --odoo-env or set ODOO_API_KEY env var)")
+    leads, opps, date_range = fetch_odoo_window_data(api_key=api_key, q4_start=args.q4_start)
+    out = {}
+    for db_path in args.dbs:
+        pool = DomainPool(db_path)
+        try:
+            pname = pool.get_meta("product_name", os.path.basename(db_path))
+            summary = summarize_product_crm(pname, leads, opps, date_range=date_range)
+            save_crm_to_pool(pool, summary)
+            out[pname] = {
+                "google_leads": summary["google_leads"],
+                "website_leads": summary["website_leads"],
+                "ai_assistant_leads": summary["ai_assistant_leads"],
+                "opps_total": summary["opps_total"],
+                "follow_up_rate": summary["follow_up_rate"],
+                "top_countries": summary["top_countries"],
+            }
+        finally:
+            pool.close()
+    print(json.dumps({"date_range": date_range, "total_leads_fetched": len(leads), "total_opps_fetched": len(opps), "products": out}, ensure_ascii=False, indent=2))
+
+
 def cmd_set_context(args: argparse.Namespace) -> None:
     pool = DomainPool(args.db)
     try:
@@ -1166,6 +1192,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud_mcc.add_argument("--env-file", default=".env")
     p_aud_mcc.add_argument("--q4-start", default="2026-10-01")
     p_aud_mcc.set_defaults(func=cmd_audit_accounts)
+
+    p_odoo = sub.add_parser(
+        "sync-odoo",
+        help="Sync read-only Odoo CRM Google/Website leads & opportunities (excluding Facebook) into product DB(s)",
+    )
+    p_odoo.add_argument("--dbs", nargs="+", required=True)
+    p_odoo.add_argument("--odoo-env", default="")
+    p_odoo.add_argument("--q4-start", default="2026-10-01")
+    p_odoo.set_defaults(func=cmd_sync_odoo)
 
     p_ctx = sub.add_parser(
         "set-context",

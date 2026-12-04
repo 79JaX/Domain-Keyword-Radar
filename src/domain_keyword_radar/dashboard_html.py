@@ -751,6 +751,75 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         f"<div class='muted'>{_esc(ch['detail'])}</div></div>"
         for ch in acct_health.get("context_checks", [])
     )
+
+    # Odoo CRM attribution card (Google + Website + AI Assistant, excluding Facebook)
+    odoo_crm = pool.get_meta("odoo_crm", {}) or {}
+    if odoo_crm:
+        crm_countries_str = " · ".join(
+            f"{c['country']}({c['count']})" for c in odoo_crm.get("top_countries", [])[:5]
+        ) or "暂无地域分布"
+        crm_opp_rows = "".join(
+            f"<tr><td><strong>{_esc(o['product'])}</strong><div class='muted'>{_esc(o['date'])}</div></td>"
+            f"<td>{_esc(o['country'])}</td>"
+            f"<td><span class='pill'>{_esc(o['channel'])}</span></td>"
+            f"<td><span class='badge comp'>{_esc(o['stage'])}</span></td>"
+            f"<td class='muted'>{_esc(o['salesperson'])}</td></tr>"
+            for o in odoo_crm.get("recent_opps", [])[:6]
+        )
+        crm_lead_rows = "".join(
+            f"<tr><td><strong>{_esc(l['product'])}</strong><div class='muted'>{_esc(l['date'])}</div></td>"
+            f"<td>{_esc(l['country'])}</td>"
+            f"<td><span class='pill'>{_esc(l['channel'])}</span></td>"
+            f"<td><span class='badge org'>{_esc(l['status'])}</span></td>"
+            f"<td class='muted'>{_esc(l['salesperson'])}</td></tr>"
+            for l in odoo_crm.get("recent_leads", [])[:6]
+        )
+        crm_section_html = (
+            f"<div class='card'>"
+            f"<div class='card-head'>"
+            f"<h2>🤝 Odoo CRM 真实线索与商机闭环（已排除 Facebook · 仅看 Google / 官网 / AI 询盘）</h2>"
+            f"<span class='pill pill-green'>同步周期: {_esc(odoo_crm.get('date_range', ''))}</span>"
+            f"</div>"
+            f"<div class='kpis' style='grid-template-columns:repeat(auto-fit,minmax(195px,1fr));margin-bottom:16px'>"
+            f"<div class='kpi'><div class='kpi-top'><span class='label'>本线非 FB 线索总数</span><span class='kpi-ico ico-sky'>📥</span></div>"
+            f"<div class='val'>{odoo_crm.get('non_fb_leads_total', 0)}</div>"
+            f"<div class='sub'>Google {odoo_crm.get('google_leads', 0)} · 官网 {odoo_crm.get('website_leads', 0)} · AI助手 {odoo_crm.get('ai_assistant_leads', 0)}</div></div>"
+            f"<div class='kpi'><div class='kpi-top'><span class='label'>销售跟进率</span><span class='kpi-ico ico-indigo'>📞</span></div>"
+            f"<div class='val'>{odoo_crm.get('follow_up_rate', 0):.0f}%</div>"
+            f"<div class='sub'>已跟进 {odoo_crm.get('followed_up', 0)} · 待跟进 {odoo_crm.get('to_follow_up', 0)}</div></div>"
+            f"<div class='kpi'><div class='kpi-top'><span class='label'>转化真实商机 (Opps)</span><span class='kpi-ico ico-emerald'>💼</span></div>"
+            f"<div class='val' style='color:var(--emerald)'>{odoo_crm.get('opps_total', 0)}</div>"
+            f"<div class='sub'>赢单 {odoo_crm.get('won_count', 0)} · 转经销商 {odoo_crm.get('transfer_dealer_count', 0)}</div></div>"
+            f"<div class='kpi'><div class='kpi-top'><span class='label'>CRM 热门询盘国家</span><span class='kpi-ico ico-amber'>🌍</span></div>"
+            f"<div class='val' style='font-size:14px;line-height:1.45'>{_esc(crm_countries_str)}</div>"
+            f"<div class='sub'>已过滤 {odoo_crm.get('facebook_excluded_count', 0)} 条 Facebook 线索</div></div>"
+            f"</div>"
+            f"<div class='grid-2'>"
+            f"<div><h3 style='margin:0 0 10px'>💼 最新真实商机 (Opportunities)</h3>"
+            f"<table><thead><tr><th>意向产品</th><th>国家</th><th>来源</th><th>阶段</th><th>负责销售</th></tr></thead>"
+            f"<tbody>{crm_opp_rows or '<tr><td colspan=\"5\" class=\"muted\">当前周期暂无非 FB 商机记录</td></tr>'}</tbody></table></div>"
+            f"<div><h3 style='margin:0 0 10px'>📥 最新 Google / 官网 / AI 线索</h3>"
+            f"<table><thead><tr><th>意向产品</th><th>国家</th><th>来源</th><th>跟进状态</th><th>负责销售</th></tr></thead>"
+            f"<tbody>{crm_lead_rows or '<tr><td colspan=\"5\" class=\"muted\">当前周期暂无非 FB 线索记录</td></tr>'}</tbody></table></div>"
+            f"</div></div>"
+        )
+        if odoo_crm.get("opps_total", 0) > 0 or odoo_crm.get("non_fb_leads_total", 0) > 0:
+            linkage_parts.append(
+                f"<div style='margin-top:8px'><b style='color:#0369a1'>🤝 Odoo CRM 真实商机交叉印证（{odoo_crm.get('date_range', '')}）：</b>"
+                f"<span class='chip chip-sky'>非 FB 线索 {odoo_crm.get('non_fb_leads_total', 0)} 条（Google {odoo_crm.get('google_leads', 0)} · 官网 {odoo_crm.get('website_leads', 0)} · AI {odoo_crm.get('ai_assistant_leads', 0)}）</span> "
+                f"<span class='chip chip-green'>转化商机 {odoo_crm.get('opps_total', 0)} 个</span> "
+                f"<span class='chip chip-slate'>热门国家: {_esc(crm_countries_str)}</span></div>"
+            )
+            linkage_box_html = (
+                f"<div class='hist-banner hist-banner-peer' style='display:block;margin-bottom:18px'>"
+                f"<div style='font-size:13px;font-weight:700;margin-bottom:8px'>🔗 历史实测 × 调研词库 × Odoo CRM 自动联动结论</div>"
+                f"{''.join(linkage_parts)}</div>"
+            )
+    else:
+        crm_section_html = (
+            "<div class='card'><div class='card-head'><h2>🤝 Odoo CRM 线索与商机闭环</h2><span class='pill'>待同步</span></div>"
+            "<p class='muted'>运行 <code>python -m domain_keyword_radar.cli sync-odoo --dbs ...</code> 后，这里将自动拉取 Odoo 中本产品线的 Google/官网线索跟进率与真实商机转化。</p></div>"
+        )
     if vis["image_uri"]:
         if vis["scene_uri"]:
             hero_media_html = (
@@ -1123,6 +1192,8 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       </div>
       <div class="grid-3">{acct_checks_html}</div>
     </div>
+
+    {crm_section_html}
 
     {hist_notice_html}
     <div class="grid-2">
