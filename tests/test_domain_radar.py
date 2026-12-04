@@ -619,6 +619,92 @@ class DomainRadarTests(unittest.TestCase):
         self.assertEqual(summary["won_count"], 1)
         self.assertEqual(summary["dealer_revenue"], 5000.0)
 
+    def test_ops_csv_pack_export_structure_and_guards(self) -> None:
+        import json
+        from pathlib import Path
+        from domain_keyword_radar.ops_export import export_ops_csv_pack
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ops_test.db"
+            pool = DomainPool(str(db_path))
+            pool.set_meta("product_name", "Sveaverken F200 Auto Steer System")
+            pool.set_meta("product_url", "https://www.sveaverken.com/products/f200-auto-steer-system")
+            pool.set_meta(
+                "business_context",
+                json.dumps(
+                    {
+                        "account_id": "5681622427",
+                        "account_label": "FJ-Click-Sveaverken-四代",
+                        "brand_tokens": ["sveaverken"],
+                        "cross_model_negs": ["f200 max", "f100c"],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+            pool.ensure_scenario("CORE", "Core")
+            pool.start_run("r1", "ca", "en")
+            pool.upsert_keyword("sveaverken f200", "CORE", "seed", "r1", gl="ca", hl="en", initial_state="HIGH_FIT")
+            pool.upsert_keyword("auto steer for tractor", "CORE", "seed", "r1", gl="ca", hl="en", initial_state="HIGH_FIT")
+            pool.upsert_keyword("trimble auto steer", "CORE", "seed", "r1", gl="ca", hl="en", initial_state="HIGH_FIT")
+            pool.upsert_keyword("gps tracker for tractor", "CORE", "seed", "r1", gl="ca", hl="en", initial_state="HIGH_FIT")
+            pool.update_metrics_if_present(
+                "auto steer for tractor",
+                search_volume=30,
+                cpc_micros=2600000,
+                gl="ca",
+                low_cpc_micros=1200000,
+                competition="HIGH",
+                competition_index=88,
+            )
+            pool.set_meta(
+                "ops_dual_history",
+                json.dumps(
+                    {
+                        "date_range": "2024-11-27 ~ 2026-12-04",
+                        "keywords": [
+                            {
+                                "keyword": "auto steer for tractor",
+                                "norm": "auto steer for tractor",
+                                "clicks": 13,
+                                "impressions": 285,
+                                "cost_usd": 26.37,
+                                "conversions": 2.0,
+                                "match_types": ["PHRASE"],
+                                "statuses": ["ENABLED"],
+                                "campaigns": ["Search_Product_SVEA_F200"],
+                                "ad_groups": ["Product_AutoSteering"],
+                            }
+                        ],
+                        "search_terms": [
+                            {
+                                "search_term": "sveaverken f200",
+                                "norm": "sveaverken f200",
+                                "clicks": 5,
+                                "impressions": 28,
+                                "cost_usd": 10.85,
+                                "conversions": 0.0,
+                                "campaigns": ["Search_Brand_SVEA_F200"],
+                                "ad_groups": ["Brand_Core"],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+            res = export_ops_csv_pack(pool, Path(tmp) / "out", gl="ca", daily_budget_usd=20.0)
+            pool.close()
+
+            self.assertEqual(len(res["files"]), 5)
+            self.assertEqual(res["brand_count"], 1)
+            self.assertEqual(res["product_count"], 1)
+            exec_text = Path(res["files"][1]).read_text(encoding="utf-8-sig")
+            self.assertIn("sveaverken f200", exec_text)
+            self.assertIn("auto steer for tractor", exec_text)
+            # Competitor & tracker must be excluded from execution table
+            self.assertNotIn("trimble auto steer", exec_text)
+            self.assertNotIn("gps tracker for tractor", exec_text)
+            self.assertNotIn("广泛匹配", exec_text)
+
 
 if __name__ == "__main__":
     unittest.main()

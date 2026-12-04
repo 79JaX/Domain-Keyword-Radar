@@ -299,7 +299,7 @@ class GoogleAdsKeywordClient:
             f"/customers/{self.config.customer_id}/googleAds:search"
         )
         query = (
-            "SELECT campaign.name, search_term_view.search_term, metrics.impressions, metrics.clicks, "
+            "SELECT campaign.name, ad_group.name, search_term_view.search_term, metrics.impressions, metrics.clicks, "
             "metrics.cost_micros, metrics.conversions "
             f"FROM search_term_view WHERE {where_clause} "
             f"ORDER BY metrics.cost_micros DESC LIMIT {int(limit)}"
@@ -309,6 +309,7 @@ class GoogleAdsKeywordClient:
         for item in raw.get("results", []):
             stv = item.get("searchTermView") or {}
             camp = item.get("campaign") or {}
+            ag = item.get("adGroup") or {}
             m = item.get("metrics") or {}
             term = (stv.get("searchTerm") or "").strip()
             if not term:
@@ -316,7 +317,51 @@ class GoogleAdsKeywordClient:
             rows.append(
                 {
                     "campaign_name": str(camp.get("name") or ""),
+                    "ad_group_name": str(ag.get("name") or ""),
                     "search_term": term,
+                    "impressions": _parse_int_or_none(m.get("impressions")) or 0,
+                    "clicks": _parse_int_or_none(m.get("clicks")) or 0,
+                    "cost_micros": _parse_int_or_none(m.get("costMicros")) or 0,
+                    "conversions": float(m.get("conversions") or 0.0),
+                }
+            )
+        return rows
+
+    def fetch_historical_keywords(
+        self,
+        where_clause: str,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]:
+        """Pull live Keyword Report (keyword_view) with match type and status via GAQL."""
+        url = (
+            f"https://googleads.googleapis.com/{self.config.api_version}"
+            f"/customers/{self.config.customer_id}/googleAds:search"
+        )
+        query = (
+            "SELECT campaign.name, ad_group.name, ad_group_criterion.keyword.text, "
+            "ad_group_criterion.keyword.match_type, ad_group_criterion.status, "
+            "metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions "
+            f"FROM keyword_view WHERE {where_clause} "
+            f"ORDER BY metrics.cost_micros DESC LIMIT {int(limit)}"
+        )
+        raw = self._post_json(url, {"query": query})
+        rows: list[dict[str, Any]] = []
+        for item in raw.get("results", []):
+            camp = item.get("campaign") or {}
+            ag = item.get("adGroup") or {}
+            crit = item.get("adGroupCriterion") or {}
+            kw_obj = crit.get("keyword") or {}
+            m = item.get("metrics") or {}
+            kw = (kw_obj.get("text") or "").strip()
+            if not kw:
+                continue
+            rows.append(
+                {
+                    "campaign_name": str(camp.get("name") or ""),
+                    "ad_group_name": str(ag.get("name") or ""),
+                    "keyword": kw,
+                    "match_type": str(kw_obj.get("matchType") or "UNSPECIFIED"),
+                    "status": str(crit.get("status") or "UNSPECIFIED"),
                     "impressions": _parse_int_or_none(m.get("impressions")) or 0,
                     "clicks": _parse_int_or_none(m.get("clicks")) or 0,
                     "cost_micros": _parse_int_or_none(m.get("costMicros")) or 0,
@@ -608,4 +653,127 @@ def sync_live_search_terms_to_pool(
         "unique_terms": synced,
         "converting_terms": converting,
         "zero_conv_5plus_clicks": wasted,
+    }
+
+
+def sync_historical_keywords_to_pool(
+    pool: DomainPool,
+    client: GoogleAdsKeywordClient,
+    start_date: str = "2024-11-27",
+    end_date: str = "2026-12-04",
+    campaign_contains: str = "",
+) -> dict[str, Any]:
+    """Pull dual-track historical keyword_view + search_term_view and store in pool_meta for ops CSV export."""
+    where = f"segments.date BETWEEN '{start_date}' AND '{end_date}'"
+    if campaign_contains.strip():
+        safe = campaign_contains.strip().replace("'", "")
+        where += f" AND campaign.name LIKE '%{safe}%'"
+
+    kw_rows = client.fetch_historical_keywords(where, limit=2000)
+    st_rows = client.fetch_search_terms_where(where, limit=2000)
+
+    kw_agg: dict[str, dict[str, Any]] = {}
+    for r in kw_rows:
+        norm = " ".join(r["keyword"].lower().split())
+        if not norm:
+            continue
+        cur = kw_agg.setdefault(
+            norm,
+            {
+                "keyword": r["keyword"],
+                "norm": norm,
+                "clicks": 0,
+                "impressions": 0,
+                "cost_micros": 0,
+                "conversions": 0.0,
+                "match_types": set(),
+                "statuses": set(),
+                "campaigns": set(),
+                "ad_groups": set(),
+            },
+        )
+        cur["clicks"] += int(r["clicks"])
+        cur["impressions"] += int(r["impressions"])
+        cur["cost_micros"] += int(r["cost_micros"])
+        cur["conversions"] += float(r["conversions"])
+        if r.get("match_type"):
+            cur["match_types"].add(str(r["match_type"]))
+        if r.get("status"):
+            cur["statuses"].add(str(r["status"]))
+        if r.get("campaign_name"):
+            cur["campaigns"].add(str(r["campaign_name"]))
+        if r.get("ad_group_name"):
+            cur["ad_groups"].add(str(r["ad_group_name"]))
+
+    st_agg: dict[str, dict[str, Any]] = {}
+    for r in st_rows:
+        norm = " ".join(r["search_term"].lower().split())
+        if not norm:
+            continue
+        cur = st_agg.setdefault(
+            norm,
+            {
+                "search_term": r["search_term"],
+                "norm": norm,
+                "clicks": 0,
+                "impressions": 0,
+                "cost_micros": 0,
+                "conversions": 0.0,
+                "campaigns": set(),
+                "ad_groups": set(),
+            },
+        )
+        cur["clicks"] += int(r["clicks"])
+        cur["impressions"] += int(r["impressions"])
+        cur["cost_micros"] += int(r["cost_micros"])
+        cur["conversions"] += float(r["conversions"])
+        if r.get("campaign_name"):
+            cur["campaigns"].add(str(r["campaign_name"]))
+        if r.get("ad_group_name"):
+            cur["ad_groups"].add(str(r["ad_group_name"]))
+
+    kw_list = [
+        {
+            "keyword": v["keyword"],
+            "norm": v["norm"],
+            "clicks": v["clicks"],
+            "impressions": v["impressions"],
+            "cost_usd": round(v["cost_micros"] / 1_000_000.0, 2),
+            "conversions": round(v["conversions"], 2),
+            "match_types": sorted(v["match_types"]),
+            "statuses": sorted(v["statuses"]),
+            "campaigns": sorted(v["campaigns"]),
+            "ad_groups": sorted(v["ad_groups"]),
+        }
+        for v in sorted(kw_agg.values(), key=lambda x: (-x["conversions"], -x["clicks"], -x["cost_micros"]))
+    ]
+    st_list = [
+        {
+            "search_term": v["search_term"],
+            "norm": v["norm"],
+            "clicks": v["clicks"],
+            "impressions": v["impressions"],
+            "cost_usd": round(v["cost_micros"] / 1_000_000.0, 2),
+            "conversions": round(v["conversions"], 2),
+            "campaigns": sorted(v["campaigns"]),
+            "ad_groups": sorted(v["ad_groups"]),
+        }
+        for v in sorted(st_agg.values(), key=lambda x: (-x["conversions"], -x["clicks"], -x["cost_micros"]))
+    ]
+
+    payload = {
+        "date_range": f"{start_date} ~ {end_date}",
+        "customer_id": client.config.customer_id,
+        "campaign_filter": campaign_contains,
+        "keyword_count": len(kw_list),
+        "search_term_count": len(st_list),
+        "keywords": kw_list,
+        "search_terms": st_list,
+    }
+    pool.set_meta("ops_dual_history", json.dumps(payload, ensure_ascii=False))
+    return {
+        "date_range": payload["date_range"],
+        "customer_id": payload["customer_id"],
+        "keyword_count": len(kw_list),
+        "search_term_count": len(st_list),
     }

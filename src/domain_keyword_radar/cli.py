@@ -29,10 +29,12 @@ from .google_ads import (
     GoogleAdsKeywordClient,
     load_google_ads_config,
     sync_google_ads_ideas_to_pool,
+    sync_historical_keywords_to_pool,
 )
 from .google_audit import audit_mcc_accounts, save_audit_to_pool
 from .market_probe import probe_markets
 from .odoo_crm import fetch_odoo_window_data, load_odoo_api_key, save_crm_to_pool, summarize_product_crm
+from .ops_export import export_ops_csv_pack
 from .pools import DomainPool
 from .providers import load_api_key_from_env_file, load_env_dict, load_external_csv
 from .sop_bridge import (
@@ -995,6 +997,40 @@ def cmd_audit_accounts(args: argparse.Namespace) -> None:
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+def cmd_export_ops_csv(args: argparse.Namespace) -> None:
+    from dataclasses import replace
+
+    results = []
+    gads_cfg = load_google_ads_config(args.env_file) if args.sync_history else None
+    for db_path in args.dbs:
+        pool = DomainPool(db_path)
+        try:
+            if args.sync_history and gads_cfg is not None:
+                ctx_raw = pool.get_meta("business_context")
+                ctx = ctx_raw if isinstance(ctx_raw, dict) else (json.loads(ctx_raw) if isinstance(ctx_raw, str) and ctx_raw.strip() else {})
+                acct_id = str(args.customer_id or ctx.get("account_id") or gads_cfg.customer_id).strip()
+                client = GoogleAdsKeywordClient(replace(gads_cfg, customer_id=acct_id))
+                sync_historical_keywords_to_pool(
+                    pool=pool,
+                    client=client,
+                    start_date=args.start_date,
+                    end_date=args.end_date,
+                    campaign_contains=args.campaign_contains,
+                )
+            for gl in args.gls:
+                res = export_ops_csv_pack(
+                    pool=pool,
+                    out_dir=args.out_dir,
+                    gl=gl,
+                    daily_budget_usd=float(args.daily_budget),
+                    max_keywords=int(args.max_keywords),
+                )
+                results.append(res)
+        finally:
+            pool.close()
+    print(json.dumps({"exports": results}, ensure_ascii=False, indent=2))
+
+
 def cmd_sync_odoo(args: argparse.Namespace) -> None:
     api_key = load_odoo_api_key(args.odoo_env)
     if not api_key:
@@ -1201,6 +1237,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_odoo.add_argument("--odoo-env", default="")
     p_odoo.add_argument("--q4-start", default="2026-10-01")
     p_odoo.set_defaults(func=cmd_sync_odoo)
+
+    p_ops = sub.add_parser(
+        "export-ops-csv",
+        help="Export colleague-style 5-file operational Google Ads CSV launch pack(s) per product and country",
+    )
+    p_ops.add_argument("--dbs", nargs="+", required=True)
+    p_ops.add_argument("--gls", nargs="+", default=["ca"])
+    p_ops.add_argument("--out-dir", required=True)
+    p_ops.add_argument("--daily-budget", type=float, default=20.0)
+    p_ops.add_argument("--max-keywords", type=int, default=40)
+    p_ops.add_argument("--sync-history", action="store_true", help="Pull live dual-track keyword_view + search_term_view before exporting")
+    p_ops.add_argument("--env-file", default=".env")
+    p_ops.add_argument("--customer-id", default="")
+    p_ops.add_argument("--start-date", default="2024-11-27")
+    p_ops.add_argument("--end-date", default="2026-12-04")
+    p_ops.add_argument("--campaign-contains", default="")
+    p_ops.set_defaults(func=cmd_export_ops_csv)
 
     p_ctx = sub.add_parser(
         "set-context",
