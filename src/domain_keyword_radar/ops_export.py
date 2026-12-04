@@ -833,13 +833,22 @@ def _read_semrush_dir(semrush_dir: Path) -> dict[str, Any]:
     return data
 
 
+def _display_width(text: str) -> float:
+    """Estimate Excel column width in characters (CJK counts ~2.0, ASCII ~1.1)."""
+    w = 0.0
+    for ch in str(text or ""):
+        w += 2.05 if ord(ch) > 127 else 1.08
+    return w
+
+
 def _style_sheet(ws: Any, headers: list[str], rows: list[list[Any]], col_widths: dict[int, int] | None = None) -> None:
-    """Apply executive styling: navy header, frozen top row, auto-filter, zebra rows, wrap text."""
+    """Apply executive styling with accurate CJK widths and dynamic wrapped row heights."""
+    import math
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     navy_fill = PatternFill("solid", fgColor="1E3A5F")
-    zebra_fill = PatternFill("solid", fgColor="F7FAFC")
+    zebra_fill = PatternFill("solid", fgColor="F8FAFC")
     p1_fill = PatternFill("solid", fgColor="DCFCE7")
     brand_fill = PatternFill("solid", fgColor="DBEAFE")
     prod_fill = PatternFill("solid", fgColor="FEF3C7")
@@ -858,20 +867,46 @@ def _style_sheet(ws: Any, headers: list[str], rows: list[list[Any]], col_widths:
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         cell.border = border
-    ws.row_dimensions[1].height = 28
+    ws.row_dimensions[1].height = 34
 
+    # First pass: compute final column widths so we can calculate exact wrapped line counts
+    computed_widths: dict[int, float] = {}
+    for c_idx in range(1, len(headers) + 1):
+        if col_widths and c_idx in col_widths:
+            computed_widths[c_idx] = float(col_widths[c_idx])
+        else:
+            max_w = _display_width(str(headers[c_idx - 1])) + 4.0
+            for row in rows[:120]:
+                if c_idx - 1 < len(row):
+                    v = str(row[c_idx - 1] or "")
+                    max_w = max(max_w, min(_display_width(v) + 4.0, 48.0))
+            computed_widths[c_idx] = max(13.0, min(max_w, 56.0))
+        ws.column_dimensions[get_column_letter(c_idx)].width = computed_widths[c_idx]
+
+    # Second pass: write rows with dynamic row height so text NEVER gets squished
     for r_idx, row in enumerate(rows, start=2):
         ws.append(row)
-        ws.row_dimensions[r_idx].height = 22
         is_zebra = (r_idx % 2 == 1)
+        max_lines = 1
         for c_idx, val in enumerate(row, start=1):
             cell = ws.cell(row=r_idx, column=c_idx)
             cell.font = body_font
             cell.border = border
-            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            sval = str(val if val is not None else "")
+            col_w = max(8.0, computed_widths[c_idx] - 3.0)
+            lines = 0
+            for para in sval.split("\n"):
+                lines += max(1, math.ceil(_display_width(para) / col_w)) if para else 1
+            max_lines = max(max_lines, min(lines, 8))
+
+            is_num = isinstance(val, (int, float))
+            cell.alignment = Alignment(
+                horizontal="right" if is_num else "left",
+                vertical="center",
+                wrap_text=True,
+            )
             if is_zebra:
                 cell.fill = zebra_fill
-            sval = str(val or "")
             if sval == "P1":
                 cell.fill = p1_fill
                 cell.font = bold_font
@@ -884,23 +919,15 @@ def _style_sheet(ws: Any, headers: list[str], rows: list[list[Any]], col_widths:
                 cell.fill = prod_fill
                 cell.font = bold_font
                 cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif sval in ("完全匹配", "词组匹配", "保留", "新增", "观察", "P2"):
+                cell.alignment = Alignment(horizontal="center", vertical="center")
             elif sval.startswith("禁用") or "必加" in sval or "严禁" in sval:
                 cell.fill = warn_fill
                 cell.font = bold_font
+        ws.row_dimensions[r_idx].height = max(24, max_lines * 17 + 8)
 
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(rows) + 1)}"
-
-    for c_idx in range(1, len(headers) + 1):
-        letter = get_column_letter(c_idx)
-        if col_widths and c_idx in col_widths:
-            ws.column_dimensions[letter].width = col_widths[c_idx]
-        else:
-            max_len = len(str(headers[c_idx - 1])) * 1.6
-            for r_idx in range(2, min(len(rows) + 2, 60)):
-                v = str(ws.cell(row=r_idx, column=c_idx).value or "")
-                max_len = max(max_len, min(len(v) * 1.15, 48))
-            ws.column_dimensions[letter].width = max(11, min(max_len + 3, 52))
 
 
 def export_ops_workbook_xlsx(
