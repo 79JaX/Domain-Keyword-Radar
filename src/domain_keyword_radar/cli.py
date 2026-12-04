@@ -994,6 +994,32 @@ def cmd_audit_accounts(args: argparse.Namespace) -> None:
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+def cmd_set_context(args: argparse.Namespace) -> None:
+    pool = DomainPool(args.db)
+    try:
+        cur = pool.get_meta("business_context", {}) or {}
+        updates = {
+            "account_id": args.account_id,
+            "account_label": args.account_label,
+            "launch_stage": args.launch_stage,
+            "conversion_mode": args.conversion_mode,
+            "traffic_strategy": args.traffic_strategy,
+            "monthly_google_budget": args.monthly_budget,
+            "target_cpl": args.target_cpl,
+            "hard_cap_cpl": args.hard_cap_cpl,
+            "note": args.note,
+        }
+        for k, v in updates.items():
+            if v:
+                cur[k] = v
+        if args.cross_model_negs:
+            cur["cross_model_negs"] = [x.strip() for x in args.cross_model_negs.split(",") if x.strip()]
+        pool.set_meta("business_context", cur)
+        print(json.dumps({"db": args.db, "business_context": cur}, ensure_ascii=False, indent=2))
+    finally:
+        pool.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="domain-radar",
@@ -1140,6 +1166,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud_mcc.add_argument("--env-file", default=".env")
     p_aud_mcc.add_argument("--q4-start", default="2026-10-01")
     p_aud_mcc.set_defaults(func=cmd_audit_accounts)
+
+    p_ctx = sub.add_parser(
+        "set-context",
+        help="Bind business context (Google Ads account, launch stage, conversion mode, budget) to a product DB",
+    )
+    p_ctx.add_argument("--db", required=True)
+    p_ctx.add_argument("--account-id", default="")
+    p_ctx.add_argument("--account-label", default="")
+    p_ctx.add_argument("--launch-stage", choices=["cold_start", "scaling", "paused_relaunch"], default="")
+    p_ctx.add_argument("--conversion-mode", choices=["shopify_dtc", "b2b_lead", "dual_channel"], default="")
+    p_ctx.add_argument("--traffic-strategy", choices=["strict_isolation", "new_product_diversion"], default="")
+    p_ctx.add_argument("--monthly-budget", default="")
+    p_ctx.add_argument("--target-cpl", default="")
+    p_ctx.add_argument("--hard-cap-cpl", default="")
+    p_ctx.add_argument("--cross-model-negs", default="")
+    p_ctx.add_argument("--note", default="")
+    p_ctx.set_defaults(func=cmd_set_context)
 
     for name, help_text, fn in (
         ("from-doc", "Generate a Domain Playbook from a Feishu URL or local doc (.md/.txt/.docx)", cmd_from_doc),

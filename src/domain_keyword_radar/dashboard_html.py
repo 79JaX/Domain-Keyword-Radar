@@ -15,7 +15,11 @@ from .dashboard_visuals import (
     render_pool_donut_svg,
 )
 from .evaluator import compute_keyword_priority, extract_competitor_stems, matches_competitor_brand
-from .google_audit import build_launch_blueprint
+from .google_audit import (
+    build_launch_blueprint,
+    extract_product_account_health,
+    resolve_business_context,
+)
 from .market_probe import refresh_country_profiles_from_pool
 from .pools import DomainPool
 
@@ -645,6 +649,9 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         if hist_total_conv > 0
         else (" · 同线参考" if hist_mode == "peer_line" else "")
     )
+    google_audit = pool.get_meta("google_audit", {}) or {}
+    biz_ctx = resolve_business_context(pool, product_name)
+    acct_health = extract_product_account_health(google_audit, biz_ctx)
     bp = build_launch_blueprint(
         product_name=product_name,
         countries=countries,
@@ -653,7 +660,43 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         history_source=history_source,
         hist_total_cost=hist_total_cost,
         hist_total_conv=hist_total_conv,
+        business_context=biz_ctx,
+        account_health=acct_health,
+        hist_waste_terms=hist_waste_rows,
+        hist_win_terms=hist_win_rows,
     )
+
+    # Re-build Ad Group cards with live historical cross-validation badges (win / waste caution)
+    waste_lookup = bp.get("waste_lookup", {})
+    win_lookup = bp.get("win_lookup", {})
+    ad_group_cards = []
+    for (gl_code, scenario_id), items in sorted(ad_groups.items()):
+        plain_lines = "\n".join(
+            f"[{i['keyword']}]" if i["match_type"].startswith("[") else f"\"{i['keyword']}\""
+            for i in items[:15]
+        )
+        li_parts = []
+        for i in items[:12]:
+            kw_low = i["keyword"].lower()
+            if kw_low in win_lookup:
+                w = win_lookup[kw_low]
+                link_badge = f" <span class='badge comp'>🏆 历史 {w['conv']:.0f} 转化</span>"
+            elif kw_low in waste_lookup:
+                w = waste_lookup[kw_low]
+                link_badge = f" <span class='badge noise'>⚠️ 历史烧 ${w['cost']:.0f} · 0转化，建议限价观察</span>"
+            else:
+                link_badge = ""
+            li_parts.append(
+                f"<li><span class='pill'>{_esc(i['match_type'])}</span> <strong>{_esc(i['keyword'])}</strong>{link_badge}</li>"
+            )
+        ad_group_cards.append(
+            f"<div class='ad-card'><div class='ad-head'><h4>[{_esc(gl_code)}] {_esc(scenario_id)} "
+            f"<span class='muted'>({len(items)} 词)</span></h4>"
+            f"<button class='copy-btn' onclick='copyText(this)' data-copy='{_esc(plain_lines)}'>复制词包</button></div>"
+            f"<ul>{''.join(li_parts)}</ul></div>"
+        )
+    merged_negatives = bp.get("auto_negatives") or negatives
+
     bp_split_html = "".join(
         f"<div class='arch-item' style='border-left:4px solid var(--indigo)'>"
         f"<div class='ad-head'><div class='arch-title'>{_esc(s['bucket'])}</div><span class='prio prio-P0'>{_esc(s['share'])}</span></div>"
@@ -676,38 +719,38 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         for ch in bp["checklist"]
     )
 
-    google_audit = pool.get_meta("google_audit", {}) or {}
-    audit_accounts = google_audit.get("accounts", []) or []
-    audit_date = google_audit.get("audited_at", "")
-    audit_rows = []
-    for a in audit_accounts:
-        st = a.get("status", "HEALTHY")
-        st_badge = (
-            "<span class='badge noise'>⚠️ Q4 放量调优</span>"
-            if st == "WARN_ACTIVE"
-            else (
-                "<span class='badge ad'>🟡 Q4 存在互抢</span>"
-                if st == "WARN_OVERLAP"
-                else ("<span class='badge org'>⏸️ Q4 已暂停</span>" if st == "PAUSED" else "<span class='badge comp'>🟢 Q4 健康</span>")
-            )
+    # Historical linkage summary banner on Tab 1
+    linkage_parts = []
+    if bp.get("validated_wins"):
+        linkage_parts.append(
+            "<div><b style='color:#047857'>🏆 同线历史已验证出单词：</b>"
+            + " ".join(f"<span class='chip chip-green'>{_esc(x)}</span>" for x in bp["validated_wins"])
+            + "</div>"
         )
-        full_s = a.get("full", {})
-        q4_s = a.get("q4", {})
-        st_q4 = a.get("st_q4", {})
-        finds = "<br>".join(f"• {_esc(f)}" for f in a.get("findings", [])) or "暂无异常"
-        acts = "<br>".join(f"→ {_esc(act)}" for act in a.get("actions", [])) or "维持当前配置"
-        q4_cpl_str = f"${q4_s['cpl']:.1f}" if q4_s.get("cpl") else "—"
-        audit_rows.append(
-            f"<tr>"
-            f"<td><strong>{_esc(a.get('label', ''))}</strong><div class='muted'><code>{_esc(a.get('customer_id', ''))}</code></div><div style='margin-top:4px'>{st_badge}</div></td>"
-            f"<td class='num'>${full_s.get('cost', 0):,.0f}<div class='muted'>{full_s.get('conv', 0):.0f} 转化</div></td>"
-            f"<td class='num'><b>${q4_s.get('cost', 0):,.0f}</b><div class='muted'>CPL {q4_cpl_str}</div></td>"
-            f"<td class='num'><b>{st_q4.get('overlap_count', 0)}</b> 词<div class='muted'>≥$8: {st_q4.get('high_cpc_count', 0)} 个</div></td>"
-            f"<td class='muted' style='line-height:1.5'>{finds}</td>"
-            f"<td class='muted' style='line-height:1.5;color:#1e293b'>{acts}</td>"
-            f"</tr>"
+    if bp.get("flagged_waste_in_pool"):
+        linkage_parts.append(
+            "<div style='margin-top:8px'><b style='color:#b91c1c'>⚠️ 历史 0 转化泛词避坑联动（已自动标警/合入否词防线）：</b>"
+            + " ".join(f"<span class='chip chip-red'>{_esc(x)}</span>" for x in bp["flagged_waste_in_pool"])
+            + "</div>"
         )
-    audit_table_html = "".join(audit_rows)
+    linkage_box_html = (
+        f"<div class='hist-banner hist-banner-peer' style='display:block;margin-bottom:18px'>"
+        f"<div style='font-size:13px;font-weight:700;margin-bottom:8px'>🔗 历史实测 × 调研词库自动联动结论</div>"
+        f"{''.join(linkage_parts)}</div>"
+        if linkage_parts
+        else ""
+    )
+
+    # Single bound account Q4 health cards
+    q4_m = acct_health.get("q4", {})
+    st_q4_m = acct_health.get("st_q4", {})
+    q4_cpl_disp = f"${q4_m['cpl']:.1f}" if q4_m.get("cpl") else "—"
+    acct_checks_html = "".join(
+        f"<div class='arch-item' style='border-left:4px solid {'#10b981' if ch['level']=='ok' else ('#f59e0b' if ch['level']=='warn' else '#0ea5e9')}'>"
+        f"<div class='arch-title'>{'🟢' if ch['level']=='ok' else ('🟡' if ch['level']=='warn' else 'ℹ️')} {_esc(ch['title'])}</div>"
+        f"<div class='muted'>{_esc(ch['detail'])}</div></div>"
+        for ch in acct_health.get("context_checks", [])
+    )
     if vis["image_uri"]:
         if vis["scene_uri"]:
             hero_media_html = (
@@ -956,12 +999,10 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       <h1>{_esc(product_name)}</h1>
     </div>
     <div class="nav-tabs">
-      <button class="tab active" onclick="showTab('markets', this)">1. 市场总览与国家矩阵</button>
-      <button class="tab" onclick="showTab('history', this)">2. 历史实战复盘{_esc(hist_tab_badge)}</button>
-      <button class="tab" onclick="showTab('model', this)">3. 产品领域模型</button>
-      <button class="tab" onclick="showTab('kw', this)">4. 关键词与证据链</button>
-      <button class="tab" onclick="showTab('ads', this)">5. 实际投放词包</button>
-      <button class="tab" onclick="showTab('strategy', this)">6. 投放蓝图与账号体检</button>
+      <button class="tab active" onclick="showTab('plan', this)">1. 最优投放决策</button>
+      <button class="tab" onclick="showTab('health', this)">2. 本账号当季健康 (Q4){_esc(hist_tab_badge)}</button>
+      <button class="tab" onclick="showTab('ads', this)">3. 上线词包与否词防线</button>
+      <button class="tab" onclick="showTab('kw', this)">4. 完整词库与底层溯源</button>
     </div>
   </div>
 </header>
@@ -969,47 +1010,62 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
 <main>
   <section class="hero-banner">
     <div>
-      <div class="hero-cat">{_esc(vis['category'])}</div>
+      <div class="hero-cat">{_esc(vis['category'])} · {_esc(biz_ctx.get('launch_stage_label', ''))}</div>
       <h2 class="hero-title">{_esc(product_name)}</h2>
       <p class="hero-desc">{_esc(vis['tagline'])}</p>
       <div class="hero-chips">
-        <span class="hero-chip chip-sky">🎯 Tier 1 主投: {_esc(tier1_list)}</span>
-        <span class="hero-chip chip-indigo">📊 有效可投: {state_counts.get('HIGH_FIT', 0) + state_counts.get('MEDIUM_FIT', 0)} / {total_kw} 词</span>
-        {hero_hist_chip}
+        <span class="hero-chip chip-sky">🏷️ 绑定账号: {_esc(acct_health.get('label', '待绑定'))}</span>
+        <span class="hero-chip chip-indigo">🎯 转化模式: {_esc(biz_ctx.get('conversion_mode_label', ''))}</span>
+        <span class="hero-chip chip-emerald">{_esc(acct_health.get('status_label', ''))}</span>
       </div>
     </div>
     {hero_media_html}
   </section>
 
-  <section class="kpis">
-    <div class="kpi">
-      <div class="kpi-top"><span class="label">覆盖国家 / 市场</span><span class="kpi-ico ico-sky">🌍</span></div>
-      <div class="val">{len(countries) or len(country_codes)}</div>
-      <div class="sub">{_esc(', '.join(country_codes))}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-top"><span class="label">真实检索词总数</span><span class="kpi-ico ico-indigo">🔍</span></div>
-      <div class="val">{total_kw}</div>
-      <div class="sub">证据完整率 {with_ev}/{total_kw}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-top"><span class="label">推荐主投词 (已验证)</span><span class="kpi-ico ico-emerald">🎯</span></div>
-      <div class="val" style="color:var(--emerald)">{state_counts.get('HIGH_FIT', 0)}</div>
-      <div class="sub">历史出单词 {hist_conv_kws} · 建议测试 {state_counts.get('MEDIUM_FIT', 0)}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-top"><span class="label">已拦截止损废词</span><span class="kpi-ico ico-rose">🛡️</span></div>
-      <div class="val" style="color:var(--rose)">{state_counts.get('REJECTED', 0)}</div>
-      <div class="sub">沉淀否定规则 {len(rules)} 条</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-top"><span class="label">历史实战转化 / 花费</span><span class="kpi-ico ico-amber">⚡</span></div>
-      <div class="val" style="font-size:20px;color:var(--indigo)">{f'{hist_total_conv:.0f} 转化 / ${hist_total_cost:,.0f}' if hist_total_cost > 0 else _esc(latest_verdict)}</div>
-      <div class="sub">迭代轮次 {len(runs)} 次</div>
-    </div>
-  </section>
+  <!-- TAB 1: ONE-PAGE OPTIMAL LAUNCH DECISION -->
+  <section id="tab-plan" class="panel active">
+    <div class="card">
+      <div class="card-head">
+        <h2>🚀 Google Ads 最优投放执行方案（结合业务背景 × Q4 账号实测 × 历史词库）</h2>
+        <span class="pill pill-indigo">{_esc(biz_ctx.get('traffic_strategy_label', ''))}</span>
+      </div>
+      {linkage_box_html}
+      <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-bottom:18px">
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">Google 建议测试预算</span><span class="kpi-ico ico-indigo">💵</span></div>
+          <div class="val" style="font-size:18px">{_esc(bp['daily_budget'])}</div>
+          <div class="sub">仅 Google Search 独立核算</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">目标线索成本 (Target CPL)</span><span class="kpi-ico ico-emerald">🎯</span></div>
+          <div class="val" style="color:var(--emerald)">{_esc(bp['target_cpl'])}</div>
+          <div class="sub">停损红线 Hard Cap: {_esc(bp['hard_cap_cpl'])}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">拉新 Max CPC 封顶</span><span class="kpi-ico ico-amber">🛡️</span></div>
+          <div class="val" style="color:var(--amber)">${bp['max_cpc_cap']:.1f}</div>
+          <div class="sub">{_esc(bp['cpc_basis'])}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">优先主投国家</span><span class="kpi-ico ico-sky">🌍</span></div>
+          <div class="val" style="font-size:18px">{_esc(tier1_list)}</div>
+          <div class="sub">可投主词 {state_counts.get('HIGH_FIT', 0)} · 测试 {state_counts.get('MEDIUM_FIT', 0)} · 已拦废词 {state_counts.get('REJECTED', 0)}</div>
+        </div>
+      </div>
 
-  <section id="tab-markets" class="panel active">
+      <h3 style="margin:4px 0 12px">1. 预算结构分配（75% 拉新 / 15% 品牌防守 / 10% 次优国验证）</h3>
+      <div class="grid-3" style="margin-bottom:18px">{bp_split_html}</div>
+
+      <h3 style="margin:4px 0 12px">2. 三层隔离 Campaign 上线架构</h3>
+      <table style="margin-bottom:18px">
+        <thead><tr><th>系列名称与定位</th><th>匹配模式</th><th>出价策略与上限</th><th>必须配置的否定词隔离</th><th>词量准备</th></tr></thead>
+        <tbody>{bp_camp_rows}</tbody>
+      </table>
+
+      <h3 style="margin:4px 0 12px">3. 上线前业务背景核对清单（转化埋点 × 落地页 × 避坑）</h3>
+      <div class="grid-2">{bp_check_html}</div>
+    </div>
+
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
@@ -1026,44 +1082,53 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
         {pool_donut_svg}
       </div>
     </div>
+
     <div class="card">
       <div class="card-head">
-        <h2>推荐投放国家矩阵（SERP 竞品密度 + 本土词深度 + 广告竞争度）</h2>
-        <span class="muted">按综合潜力分降序排列</span>
+        <h2>分国家推荐切入词矩阵</h2>
+        <span class="muted">按综合潜力分降序排列 · 点击词标签可复制</span>
       </div>
       <div class="grid-3">{''.join(country_cards) or '<p class="muted">尚未运行多国家探测，请运行 probe-markets。</p>'}</div>
     </div>
   </section>
 
-  <section id="tab-history" class="panel">
-    {hist_notice_html}
-    <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
-      <div class="kpi">
-        <div class="kpi-top"><span class="label">历史累计花费</span><span class="kpi-ico ico-indigo">💰</span></div>
-        <div class="val">${hist_total_cost:,.2f}</div>
-        <div class="sub">覆盖 {hist_kw_total} 个实测搜索词 · {hist_total_clicks:,} 次点击</div>
+  <!-- TAB 2: BOUND ACCOUNT Q4 HEALTH & LINKED HISTORICAL BENCHMARK -->
+  <section id="tab-health" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2>🩺 本产品归属账号 · 当前季度（Q4）健康体检</h2>
+        <span class="pill pill-indigo">{_esc(acct_health.get('label', ''))} {f"({acct_health['customer_id']})" if acct_health.get('customer_id') else ''} · Q4 自 {_esc(acct_health.get('q4_start', '2026-10-01'))}</span>
       </div>
-      <div class="kpi">
-        <div class="kpi-top"><span class="label">历史总转化数</span><span class="kpi-ico ico-emerald">🏆</span></div>
-        <div class="val" style="color:var(--emerald)">{hist_total_conv:.1f}</div>
-        <div class="sub">已验证出单词 {len(hist_win_rows)} 个</div>
+      <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:16px">
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">本账号 Q4 花费</span><span class="kpi-ico ico-indigo">💰</span></div>
+          <div class="val">${q4_m.get('cost', 0):,.2f}</div>
+          <div class="sub">Q4 点击 {q4_m.get('clicks', 0):,} · 均价 ${q4_m.get('cpc', 0):.2f}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">本账号 Q4 主转化 / CPL</span><span class="kpi-ico ico-emerald">🏆</span></div>
+          <div class="val" style="color:var(--emerald)">{q4_m.get('conv', 0):.1f}</div>
+          <div class="sub">Q4 均值 CPL {q4_cpl_disp}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">Q4 跨系列重叠词</span><span class="kpi-ico ico-amber">🔀</span></div>
+          <div class="val">{st_q4_m.get('overlap_count', 0)}</div>
+          <div class="sub">Exact 均价 ${st_q4_m.get('exact_cpc', 0):.2f} · Phrase ${st_q4_m.get('phrase_cpc', 0):.2f}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><span class="label">Q4 ≥$8 高价点击</span><span class="kpi-ico ico-rose">🚨</span></div>
+          <div class="val" style="color:{'var(--rose)' if st_q4_m.get('high_cpc_count', 0) > 0 else 'var(--emerald)'}">{st_q4_m.get('high_cpc_count', 0)}</div>
+          <div class="sub">{f"最高单次点击 ${st_q4_m.get('max_cpc', 0):.2f}" if st_q4_m.get('high_cpc_count', 0) > 0 else '出价控制健康'}</div>
+        </div>
       </div>
-      <div class="kpi">
-        <div class="kpi-top"><span class="label">平均单转化成本 (CPL)</span><span class="kpi-ico ico-sky">📐</span></div>
-        <div class="val">{f'${hist_avg_cpl:,.1f}' if hist_total_conv > 0 else '—'}</div>
-        <div class="sub">{'历史实测均值基准' if hist_total_conv > 0 else '暂无转化记录'}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-top"><span class="label">0 转化烧钱浪费</span><span class="kpi-ico ico-rose">🔥</span></div>
-        <div class="val" style="color:var(--rose)">${hist_waste_cost:,.2f}</div>
-        <div class="sub">占总花费 {hist_waste_pct}% · 涉及 {len(hist_waste_rows)} 个词</div>
-      </div>
+      <div class="grid-3">{acct_checks_html}</div>
     </div>
 
+    {hist_notice_html}
     <div class="grid-2">
       <div class="brand-split-card split-brand">
         <div class="card-head">
-          <h3>🏷️ 品牌词收割 (Brand · 含 FJD / Trion / Svea)</h3>
+          <h3>🏷️ 品牌词收割 (Brand)</h3>
           <span class="pill pill-indigo">{b_cnt} 词 · 占花费 {b_cost_pct}%</span>
         </div>
         <div class="split-metrics">
@@ -1072,11 +1137,10 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
           <div class="split-box"><span>品牌 CPL</span><b>{b_cpl_str}</b></div>
         </div>
         <div class="bar-bg"><div class="bar-fill" style="width:{b_cost_pct}%"></div></div>
-        <div class="muted" style="margin-top:8px">衡量官网/社媒/展会种草后的品牌搜索收割效率，应单独建 Brand 系列控预算防守。</div>
       </div>
       <div class="brand-split-card split-nonbrand">
         <div class="card-head">
-          <h3>🚀 非品牌拉新 (Non-Brand · 行业通用词 / 竞品词)</h3>
+          <h3>🚀 非品牌拉新 (Non-Brand)</h3>
           {nb_alert_html}
         </div>
         <div class="split-metrics">
@@ -1085,14 +1149,13 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
           <div class="split-box"><span>拉新 CPL</span><b>{nb_cpl_str}</b></div>
         </div>
         <div class="bar-bg"><div class="bar-fill tier2" style="width:{nb_cost_pct}%"></div></div>
-        <div class="muted" style="margin-top:8px">衡量真实新客获取能力（共 {nb_cnt} 词 · 占花费 {nb_cost_pct}%），严禁和品牌词混算掩盖泛词烧钱。</div>
       </div>
     </div>
 
     <div class="hist-filter-bar">
-      <div style="font-size:13px;font-weight:700;color:#0f172a">🔎 红黑榜明细一键拆账筛选</div>
+      <div style="font-size:13px;font-weight:700;color:#0f172a">🔎 同线历史红黑榜筛选（仅看对选词/出价有指导意义的数据）</div>
       <div class="hf-group">
-        <button class="hf-btn active" onclick="filterHistBrand('all', this)">全部历史词 ({hist_kw_total})</button>
+        <button class="hf-btn active" onclick="filterHistBrand('all', this)">全部 ({hist_kw_total})</button>
         <button class="hf-btn" onclick="filterHistBrand('nonbrand', this)">🚀 仅看非品牌拉新 ({nb_cnt})</button>
         <button class="hf-btn" onclick="filterHistBrand('brand', this)">🏷️ 仅看品牌词 ({b_cnt})</button>
       </div>
@@ -1101,24 +1164,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
-          <h2>🏆 历史出单词转化排行 (Top 8)</h2>
-          <span class="pill pill-green">已验证能出单</span>
-        </div>
-        {hist_win_svg}
-      </div>
-      <div class="card">
-        <div class="card-head">
-          <h2>🔥 烧钱 0 转化避坑排行 (Top 8)</h2>
-          <span class="badge noise">高危泛词 / 优先加否</span>
-        </div>
-        {hist_waste_svg}
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head">
-          <h3>🏆 历史出单红榜明细（可直接精准主投）</h3>
+          <h3>🏆 历史出单红榜（可直接精准主投）</h3>
           {f'<button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(copy_win_kws)}">复制全部出单词</button>' if copy_win_kws else ''}
         </div>
         <table>
@@ -1128,7 +1174,7 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
       </div>
       <div class="card">
         <div class="card-head">
-          <h3>🔥 烧钱 0 转化黑榜明细（建议控预算或加否）</h3>
+          <h3>🔥 烧钱 0 转化黑榜（已自动联动 Tab 3 否词防线）</h3>
           {f'<button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(copy_waste_kws)}">复制高危词加否</button>' if copy_waste_kws else ''}
         </div>
         <table>
@@ -1139,180 +1185,102 @@ def generate_html_dashboard(pool: DomainPool, out_path: str) -> str:
     </div>
   </section>
 
-  <section id="tab-model" class="panel">
-    <div class="card">
-      <div class="card-head">
-        <h2>飞轮闭环：领域模型 <code>D v{d_ver}</code> → 知识体系 <code>KS</code> → <code>P0/P1</code> 关键词</h2>
-        <span class="pill pill-sky">{_esc(maturity_stage)}</span>
-      </div>
-      <p class="muted" style="margin:0 0 18px">领域模型 <code>D (A ∪ R)</code> 结合先验边界与 Google 实测残差驱动知识体系 <code>KS</code>，自动沉淀可投高意图词并拦截跑偏流量。</p>
-      <div class="grid-3">
-        <div class="step-card step-1">
-          <div class="step-head"><span class="step-num">01</span><div class="step-title">知识底座与排异边界 (Layer 0 · A)</div></div>
-          <div class="kv-block"><span class="kv-lbl">本体定义</span><div class="kv-val">{_esc(d_what_is)}</div></div>
-          <div class="kv-block"><span class="kv-lbl">否定防线</span><div><span class="chip chip-red">🛡️ {len(rules)} 条规则 · 已拦截 {state_counts.get('REJECTED', 0)} 废词</span></div></div>
-          <div class="kv-block"><span class="kv-lbl">排异边界 (What it is NOT)</span><div class="chip-group">{not_chips_html}</div></div>
-          <div class="kv-block"><span class="kv-lbl">真竞品锚点</span><div class="chip-group">{comp_chips_html}</div></div>
-        </div>
-        <div class="step-card step-2">
-          <div class="step-head"><span class="step-num">02</span><div class="step-title">领域模型 D · 实测残差 (R)</div></div>
-          <div class="kv-block"><span class="kv-lbl">实测高意图词（已验证）</span><div class="chip-group">{win_chips_html}</div></div>
-          <div class="kv-block"><span class="kv-lbl">实测跑偏陷阱（悬停查看拦截原因）</span><div class="chip-group">{trap_chips_html}</div></div>
-        </div>
-        <div class="step-card step-3">
-          <div class="step-head"><span class="step-num">03</span><div class="step-title">知识体系 KS → P0/P1 收敛</div></div>
-          <div class="kv-block">
-            <span class="kv-lbl">当前收敛成果</span>
-            <div class="chip-group">
-              <span class="prio prio-P0" style="padding:4px 10px;font-size:12px">P0 主投 {prio_counts.get('P0', 0)} 个</span>
-              <span class="prio prio-P1" style="padding:4px 10px;font-size:12px">P1 蓝海 {prio_counts.get('P1', 0)} 个</span>
-            </div>
-          </div>
-          <div class="kv-block"><span class="kv-lbl">核心设备词根</span><div class="chip-group">{device_chips_html}</div></div>
-          <div class="kv-block"><span class="kv-lbl">目标买单角色</span><div class="chip-group">{persona_chips_html}</div></div>
-        </div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-head">
-        <h3>种子裂变路径示例（KS 种子 → Google 实测扩词）</h3>
-        <div class="seed-legend">
-          <span><i class="seed-dot dot-green"></i>推荐主投</span>
-          <span><i class="seed-dot dot-sky"></i>建议测试</span>
-          <span><i class="seed-dot dot-slate"></i>待筛选</span>
-          <span><i class="seed-dot dot-amber"></i>跑偏风险</span>
-        </div>
-      </div>
-      <div class="grid-3">{tree_cards or '<p class="muted">运行 expand 后这里会展示扩词树</p>'}</div>
-    </div>
-    <div class="card">
-      <h3>人类纠正 Episode 记录（最便宜的 P0 监督信号）</h3>
-      <table><thead><tr><th>Episode ID</th><th>关键词 / 模式</th><th>人工决策</th><th>结构归因</th><th>备注 / 结果</th></tr></thead>
-      <tbody>{episode_rows or '<tr><td colspan="5" class="muted">暂无人工纠正记录；可使用 <code>review-kw</code> 或 <code>add-rule</code> 沉淀每次人工审批与否决。</td></tr>'}</tbody></table>
-    </div>
-    <div class="grid-2">
-      <div class="card"><h3>同赛道竞品 SERP 占领分布</h3>{comp_bars or '<p class="muted">暂无竞品数据</p>'}</div>
-      <div class="card"><h3>迭代台账 (Iteration Ledger)</h3>
-        <table><thead><tr><th>Run ID</th><th>市场</th><th>Calls</th><th>新词</th><th>HIGH</th><th>跑偏</th><th>拦截</th><th>门控</th></tr></thead>
-        <tbody>{run_rows}</tbody></table>
-      </div>
-    </div>
-    <div class="card"><h3>Fail-Closed 否定边界规则池</h3>
-      <p class="muted"><strong>拦截原因分布：</strong>{reject_summary_html or '暂无拦截记录'}</p>
-      <table><thead><tr><th>词根模式</th><th>规则代码</th><th>命中数</th><th>拦截原因</th></tr></thead>
-      <tbody>{rule_rows}</tbody></table>
-    </div>
-  </section>
-
-  <section id="tab-kw" class="panel card">
-    <h2>全量关键词池：投放优先级 × 广告位 × 实际自然检索结果</h2>
-    <p class="muted">优先级分布：<b>P0 主投 {prio_counts.get('P0', 0)}</b> · <b>P1 蓝海测试 {prio_counts.get('P1', 0)}</b> · <b>P2 备选 {prio_counts.get('P2', 0)}</b> · <b>DROP 淘汰 {prio_counts.get('DROP', 0)}</b> ｜ 广告位结果 <b>{ad_total_hits}</b> 条 · 自然检索结果 <b>{organic_total_hits}</b> 条</p>
-    <div class="filters">
-      <input id="qFilter" placeholder="搜索关键词 / 竞品域名..." oninput="filterRows()">
-      <select id="pFilter" onchange="filterRows()">
-        <option value="">全部优先级</option>
-        <option value="P0">P0 · 立刻主投</option>
-        <option value="P1">P1 · 蓝海测试</option>
-        <option value="P2">P2 · 备选拓展</option>
-        <option value="DROP">DROP · 淘汰/否定</option>
-      </select>
-      <select id="gFilter" onchange="filterRows()"><option value="">全部国家</option>{gl_options}</select>
-      <select id="rFilter" onchange="filterRows()">
-        <option value="">全部层级</option>
-        <option value="0">Round 0 (初始种子)</option>
-        <option value="1">Round 1 (第1层扩词)</option>
-        <option value="2">Round 2 (第2层扩词)</option>
-      </select>
-      <select id="adFilter" onchange="filterRows()">
-        <option value="">广告 + 自然全部</option>
-        <option value="1">仅看有广告的词</option>
-        <option value="0">仅看无广告的词</option>
-      </select>
-      <select id="sFilter" onchange="filterRows()">
-        <option value="">全部状态</option>
-        <option value="HIGH_FIT">推荐主投 / 历史出单</option>
-        <option value="MEDIUM_FIT">建议测试</option>
-        <option value="DISCOVERED">待筛选</option>
-        <option value="DRIFT_RISK">高危跑偏</option>
-        <option value="REJECTED">已拦截止损</option>
-      </select>
-      <select id="vFilter" onchange="filterRows()">
-        <option value="1" selected>仅看有效可投词 (默认)</option>
-        <option value="">查看全量词库 (含已拦截)</option>
-      </select>
-    </div>
-    <table id="kwTable">
-      <thead><tr><th>优先级</th><th>关键词</th><th>层级 / 国家</th><th>状态</th><th>赞助商广告 (Ads)</th><th>实际自然检索 (Organic &amp; 来源)</th><th>月搜索量 / CPC</th></tr></thead>
-      <tbody>{''.join(kw_table_rows)}</tbody>
-    </table>
-  </section>
-
+  <!-- TAB 3: LAUNCH-READY AD GROUPS & LINKED NEGATIVES -->
   <section id="tab-ads" class="panel">
     <div class="card">
-      <h2>按国家 × 场景拆分的 Ad Group 推荐词包</h2>
-      <p class="muted"><strong>Gate 2 商业数据门禁：</strong>{ '已接入真实搜索量与 CPC，可直接按组投放。' if has_volume_data else '当前词包尚未接入 Keyword Planner 搜索量（Volume=UNKNOWN），请先将下方词包粘进 Google Ads 规划师查量并通过 <code>ingest-csv</code> 过 Gate 2 后再正式放量。' }</p>
+      <div class="card-head">
+        <h2>📦 按国家 × 场景拆分的 Ad Group 推荐词包（已联动历史出单与烧钱警示）</h2>
+        <span class="pill pill-sky">{'已过 Gate 2 真实查量' if has_volume_data else '待补 Keyword Planner 搜索量'}</span>
+      </div>
       <div class="grid-2">{''.join(ad_group_cards) or '<p class="muted">暂无推荐词包。</p>'}</div>
     </div>
     <div class="card">
-      <div class="ad-head"><h3>Google Ads 首批否定关键词（全系列通用）</h3>
-      <button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(chr(10).join(negatives))}">复制全部否定词</button></div>
-      <textarea readonly>{_esc(chr(10).join(negatives))}</textarea>
+      <div class="ad-head">
+        <h3>🛡️ 开投必挂否定关键词防线（全局规则 + 兄弟型号隔离 + 同线历史烧钱泛词 · 共 {len(merged_negatives)} 条）</h3>
+        <button class="copy-btn" onclick="copyText(this)" data-copy="{_esc(chr(10).join(merged_negatives))}">一键复制全部否词</button>
+      </div>
+      <textarea readonly>{_esc(chr(10).join(merged_negatives))}</textarea>
     </div>
   </section>
 
-  <section id="tab-strategy" class="panel">
+  <!-- TAB 4: FULL KEYWORD POOL + COLLAPSIBLE AUDIT TRAIL -->
+  <section id="tab-kw" class="panel">
     <div class="card">
-      <div class="card-head">
-        <h2>🚀 {_esc(product_name)} · Google Ads 完整投放执行蓝图（Google 专属预算与红线）</h2>
-        <span class="pill pill-indigo">不混用 Meta 预算 · 独立核算</span>
+      <h2>🔍 全量关键词池：投放优先级 × 广告位 × 实际自然检索证据</h2>
+      <p class="muted">优先级分布：<b>P0 主投 {prio_counts.get('P0', 0)}</b> · <b>P1 蓝海测试 {prio_counts.get('P1', 0)}</b> · <b>P2 备选 {prio_counts.get('P2', 0)}</b> · <b>DROP 淘汰 {prio_counts.get('DROP', 0)}</b> ｜ 广告位 <b>{ad_total_hits}</b> 条 · 自然检索 <b>{organic_total_hits}</b> 条</p>
+      <div class="filters">
+        <input id="qFilter" placeholder="搜索关键词 / 竞品域名..." oninput="filterRows()">
+        <select id="pFilter" onchange="filterRows()">
+          <option value="">全部优先级</option>
+          <option value="P0">P0 · 立刻主投</option>
+          <option value="P1">P1 · 蓝海测试</option>
+          <option value="P2">P2 · 备选拓展</option>
+          <option value="DROP">DROP · 淘汰/否定</option>
+        </select>
+        <select id="gFilter" onchange="filterRows()"><option value="">全部国家</option>{gl_options}</select>
+        <select id="rFilter" onchange="filterRows()">
+          <option value="">全部层级</option>
+          <option value="0">Round 0 (初始种子)</option>
+          <option value="1">Round 1 (第1层扩词)</option>
+          <option value="2">Round 2 (第2层扩词)</option>
+        </select>
+        <select id="adFilter" onchange="filterRows()">
+          <option value="">广告 + 自然全部</option>
+          <option value="1">仅看有广告的词</option>
+          <option value="0">仅看无广告的词</option>
+        </select>
+        <select id="sFilter" onchange="filterRows()">
+          <option value="">全部状态</option>
+          <option value="HIGH_FIT">推荐主投 / 历史出单</option>
+          <option value="MEDIUM_FIT">建议测试</option>
+          <option value="DISCOVERED">待筛选</option>
+          <option value="DRIFT_RISK">高危跑偏</option>
+          <option value="REJECTED">已拦截止损</option>
+        </select>
+        <select id="vFilter" onchange="filterRows()">
+          <option value="1" selected>仅看有效可投词 (默认)</option>
+          <option value="">查看全量词库 (含已拦截)</option>
+        </select>
       </div>
-      <p class="muted" style="margin:0 0 16px"><strong>数据状态：</strong>{_esc(strategy_note)}</p>
-      <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-bottom:18px">
-        <div class="kpi">
-          <div class="kpi-top"><span class="label">Google 建议测试预算</span><span class="kpi-ico ico-indigo">💵</span></div>
-          <div class="val" style="font-size:18px">{_esc(bp['daily_budget'])}</div>
-          <div class="sub">仅统计 Google Search 渠道</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-top"><span class="label">目标线索成本 (Target CPL)</span><span class="kpi-ico ico-emerald">🎯</span></div>
-          <div class="val" style="color:var(--emerald)">{_esc(bp['target_cpl'])}</div>
-          <div class="sub">停损红线 Hard Cap: {_esc(bp['hard_cap_cpl'])}</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-top"><span class="label">拉新 Max CPC 封顶</span><span class="kpi-ico ico-amber">🛡️</span></div>
-          <div class="val" style="color:var(--amber)">${bp['max_cpc_cap']:.1f}</div>
-          <div class="sub">杜绝 $17–$35 天价异常点击</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-top"><span class="label">优先放量国家</span><span class="kpi-ico ico-sky">🌍</span></div>
-          <div class="val" style="font-size:18px">{_esc(tier1_list)}</div>
-          <div class="sub">次优测试: {_esc(tier2_list)}</div>
-        </div>
-      </div>
-
-      <h3 style="margin:6px 0 12px">1. 预算结构分配（75% 拉新 / 15% 品牌防守 / 10% 次优国测试）</h3>
-      <div class="grid-3" style="margin-bottom:18px">{bp_split_html}</div>
-
-      <h3 style="margin:6px 0 12px">2. 三层隔离 Campaign 上线架构（严禁混投互抢）</h3>
-      <table style="margin-bottom:18px">
-        <thead><tr><th>系列名称与定位</th><th>匹配模式</th><th>出价策略与上限</th><th>必须配置的否定词隔离</th><th>词量准备</th></tr></thead>
-        <tbody>{bp_camp_rows}</tbody>
+      <table id="kwTable">
+        <thead><tr><th>优先级</th><th>关键词</th><th>层级 / 国家</th><th>状态</th><th>赞助商广告 (Ads)</th><th>实际自然检索 (Organic &amp; 来源)</th><th>月搜索量 / CPC</th></tr></thead>
+        <tbody>{''.join(kw_table_rows)}</tbody>
       </table>
-
-      <h3 style="margin:6px 0 12px">3. 上线前转化埋点与落地页检查清单</h3>
-      <div class="grid-2">{bp_check_html}</div>
     </div>
 
-    <div class="card">
-      <div class="card-head">
-        <h2>🩺 Google Ads 全账号健康体检与 Q4 趋势雷达</h2>
-        <span class="pill">{f'审计日期: {_esc(audit_date)}' if audit_date else '运行 audit-accounts 自动更新'}</span>
+    <details class="card" style="cursor:pointer">
+      <summary style="font-size:15px;font-weight:700;color:#334155">⚙️ 展开底层领域模型 <code>D v{d_ver}</code> · 竞品占领分布 · 人工纠正 Episode 与否定规则审计（高级）</summary>
+      <div style="margin-top:18px;cursor:default">
+        <p class="muted" style="margin:0 0 14px">领域模型 <code>D (A ∪ R)</code> 结合先验边界与 Google 实测残差驱动知识体系 <code>KS</code>（{_esc(maturity_stage)}）。</p>
+        <div class="grid-3" style="margin-bottom:18px">
+          <div class="step-card step-1">
+            <div class="step-head"><span class="step-num">01</span><div class="step-title">知识底座与排异边界 (A)</div></div>
+            <div class="kv-block"><span class="kv-lbl">本体定义</span><div class="kv-val">{_esc(d_what_is)}</div></div>
+            <div class="kv-block"><span class="kv-lbl">真竞品锚点</span><div class="chip-group">{comp_chips_html}</div></div>
+          </div>
+          <div class="step-card step-2">
+            <div class="step-head"><span class="step-num">02</span><div class="step-title">实测残差 (R)</div></div>
+            <div class="kv-block"><span class="kv-lbl">高意图词</span><div class="chip-group">{win_chips_html}</div></div>
+            <div class="kv-block"><span class="kv-lbl">跑偏陷阱</span><div class="chip-group">{trap_chips_html}</div></div>
+          </div>
+          <div class="step-card step-3">
+            <div class="step-head"><span class="step-num">03</span><div class="step-title">知识体系 KS</div></div>
+            <div class="kv-block"><span class="kv-lbl">核心设备词根</span><div class="chip-group">{device_chips_html}</div></div>
+            <div class="kv-block"><span class="kv-lbl">买单角色</span><div class="chip-group">{persona_chips_html}</div></div>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-bottom:18px">
+          <div><h3>同赛道竞品 SERP 占领分布</h3>{comp_bars or '<p class="muted">暂无竞品数据</p>'}</div>
+          <div><h3>人类纠正 Episode 记录</h3>
+            <table><thead><tr><th>ID</th><th>关键词</th><th>决策</th><th>归因</th><th>备注</th></tr></thead>
+            <tbody>{episode_rows or '<tr><td colspan="5" class="muted">暂无人工纠正记录</td></tr>'}</tbody></table>
+          </div>
+        </div>
+        <h3>Fail-Closed 否定边界规则池（{len(rules)} 条）</h3>
+        <table><thead><tr><th>词根模式</th><th>规则代码</th><th>命中数</th><th>拦截原因</th></tr></thead>
+        <tbody>{rule_rows}</tbody></table>
       </div>
-      {f'''<table>
-        <thead><tr><th>账号 / Q4 状态</th><th>近365天花销</th><th>Q4 花费 / CPL</th><th>Q4 互抢 / ≥$8词</th><th>核心诊断发现（含 Q4 改善）</th><th>优先调优动作</th></tr></thead>
-        <tbody>{audit_table_html}</tbody>
-      </table>''' if audit_table_html else '<p class="muted">当前库内尚未写入 MCC 全账号体检数据，运行 <code>python -m domain_keyword_radar.cli audit-accounts --dbs ...</code> 即可自动拉取 6 个活跃账号的 Q4 趋势与异常审计。</p>'}
-    </div>
+    </details>
   </section>
 </main>
 
@@ -1326,7 +1294,7 @@ function showTab(id, btn) {{
 function filterHistBrand(mode, btn) {{
   document.querySelectorAll('.hf-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
-  document.querySelectorAll('#tab-history tr.hist-row').forEach(tr => {{
+  document.querySelectorAll('#tab-health tr.hist-row').forEach(tr => {{
     const b = tr.getAttribute('data-brand');
     tr.style.display = (mode === 'all' || b === mode) ? '' : 'none';
   }});

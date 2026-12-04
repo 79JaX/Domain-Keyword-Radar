@@ -536,7 +536,12 @@ class DomainRadarTests(unittest.TestCase):
                 pool.close()
 
     def test_google_audit_and_launch_blueprint(self) -> None:
-        from domain_keyword_radar.google_audit import audit_google_ads_account, build_launch_blueprint
+        from domain_keyword_radar.google_audit import (
+            audit_google_ads_account,
+            build_launch_blueprint,
+            extract_product_account_health,
+            get_default_business_context,
+        )
 
         def fake_gaql(q: str) -> list[dict]:
             if "FROM customer WHERE" in q:
@@ -553,7 +558,7 @@ class DomainRadarTests(unittest.TestCase):
                 ]
             if "FROM search_term_view" in q:
                 return [
-                    {"campaign": {"name": "Brand-R3"}, "searchTermView": {"searchTerm": "fjd trion c1"}, "segments": {"searchTermMatchType": "PHRASE"}, "metrics": {"clicks": "10", "costMicros": "55000000", "conversions": "1"}},
+                    {"campaign": {"name": "Brand-R3"}, "searchTermView": {"searchTerm": "fjd trion c1"}, "segments": {"searchTermMatchType": "EXACT"}, "metrics": {"clicks": "10", "costMicros": "26000000", "conversions": "1"}},
                     {"campaign": {"name": "Product-R3"}, "searchTermView": {"searchTerm": "fjd trion c1"}, "segments": {"searchTermMatchType": "NEAR_PHRASE"}, "metrics": {"clicks": "1", "costMicros": "14000000", "conversions": "0"}},
                 ]
             return []
@@ -565,15 +570,31 @@ class DomainRadarTests(unittest.TestCase):
         self.assertEqual(audit["st_q4"]["overlap_count"], 1)
         self.assertEqual(audit["st_q4"]["high_cpc_count"], 1)
 
+        # Single bound account Q4 health extraction (ignores unrelated accounts)
+        ctx = get_default_business_context("FJD Trion C1")
+        health = extract_product_account_health(
+            {"audited_at": "2026-12-04", "q4_start": "2026-10-01", "accounts": [audit, {"customer_id": "9999999999", "label": "Other"}]},
+            ctx,
+        )
+        self.assertTrue(health["bound"])
+        self.assertEqual(health["customer_id"], "3699224299")
+        self.assertGreaterEqual(len(health["context_checks"]), 2)
+
         bp = build_launch_blueprint(
             product_name="FJD Trion C1",
             countries=[{"gl": "us", "tier": "Tier 1 · 优先主投"}, {"gl": "de", "tier": "Tier 2 · 放量测试"}],
-            keywords=[{"keyword_display": "indoor lidar scanner", "state": "HIGH_FIT", "cpc_micros": 4_000_000}],
+            keywords=[{"keyword_display": "lidar scanner", "state": "HIGH_FIT", "cpc_micros": 4_000_000}],
             rules=[{"pattern": "free"}],
+            business_context=ctx,
+            account_health=health,
+            hist_waste_terms=[{"keyword": "lidar scanner", "cost": 57.79, "clicks": 20}],
+            hist_win_terms=[{"keyword": "fjd trion p2 price", "conv": 7.0, "cpl": 5.1}],
         )
         self.assertEqual(len(bp["campaigns"]), 3)
         self.assertIn("v4e", bp["cross_model_negs"])
-        self.assertGreater(bp["max_cpc_cap"], 2.0)
+        self.assertIn("lidar scanner", bp["auto_negatives"])
+        self.assertEqual(len(bp["flagged_waste_in_pool"]), 1)
+        self.assertIn("Q4 实测 Exact", bp["cpc_basis"])
 
 
 if __name__ == "__main__":
