@@ -18,6 +18,57 @@ def _safe_div(num: float, den: float) -> float:
 def get_default_business_context(product_name: str) -> dict[str, Any]:
     """Infer sensible default business context & Google Ads account binding for known products."""
     low = (product_name or "").lower()
+    if "f200" in low and "max" in low:
+        return {
+            "account_id": "5681622427",
+            "account_label": "FJ-Click-Sveaverken-四代 (农机主力)",
+            "launch_stage": "cold_start",
+            "launch_stage_label": "新品上线 · 高配旗舰定位",
+            "conversion_mode": "b2b_lead",
+            "conversion_mode_label": "B2B 官网表单留资 (Lead_Form_Submit_GTM)",
+            "traffic_strategy": "strict_isolation",
+            "traffic_strategy_label": "大屏/ISOBUS 高端词专攻（与 F200 通用大词硬隔离）",
+            "monthly_google_budget": "$1,500 / 月（约 $50/天 · Google Search 独立盘）",
+            "target_cpl": "$15–$28",
+            "hard_cap_cpl": "$50",
+            "cross_model_negs": ["f100", "f100c", "rts", "blix", "thor", "s100", "fms", "poultry", "used", "for sale", "john deere for sale"],
+            "brand_tokens": ["sveaverken", "svea"],
+            "note": "F200 Max 专攻 12.1 寸大屏/ISOBUS/高配改装词，严禁与 F200 抢同一批通用大词，严禁开 BROAD 防 $35 天价词。",
+        }
+    if "f200" in low:
+        return {
+            "account_id": "5681622427",
+            "account_label": "FJ-Click-Sveaverken-四代 (农机主力)",
+            "launch_stage": "scaling",
+            "launch_stage_label": "主力走量款 · Q4 精准 Search 放量",
+            "conversion_mode": "b2b_lead",
+            "conversion_mode_label": "B2B 官网表单留资 (Lead_Form_Submit_GTM)",
+            "traffic_strategy": "strict_isolation",
+            "traffic_strategy_label": "主力通用自动转向大词唯一承接系列（严禁 BROAD）",
+            "monthly_google_budget": "$2,400 / 月（约 $80/天 · Google Search 主力盘）",
+            "target_cpl": "$12–$22",
+            "hard_cap_cpl": "$45",
+            "cross_model_negs": ["f200 max", "f100c", "rts", "blix", "thor", "s100", "fms", "poultry", "farm vehicles", "used"],
+            "brand_tokens": ["sveaverken", "svea"],
+            "note": "F200 唯一承接「拖拉机自动转向/GPS 导航」核心大词，单国单系列严格隔离 Brand 与 Product，杜绝前期 42 词互抢。",
+        }
+    if "f100c" in low or "rts" in low:
+        return {
+            "account_id": "5681622427",
+            "account_label": "FJ-Click-Sveaverken-四代 (农机主力)",
+            "launch_stage": "cold_start",
+            "launch_stage_label": "新品上线 · 无网/无基站蓝海痛点",
+            "conversion_mode": "b2b_lead",
+            "conversion_mode_label": "B2B 官网表单留资 (Lead_Form_Submit_GTM)",
+            "traffic_strategy": "strict_isolation",
+            "traffic_strategy_label": "无网络/无基站/一体机痛点词专攻（与 F200 硬隔离）",
+            "monthly_google_budget": "$1,200 / 月（约 $40/天 · 蓝海痛点测试盘）",
+            "target_cpl": "$15–$28",
+            "hard_cap_cpl": "$50",
+            "cross_model_negs": ["f200", "f200 max", "blix", "thor", "s100", "fms", "poultry", "used", "for sale"],
+            "brand_tokens": ["sveaverken", "svea"],
+            "note": "F100C RTS 专打「无网络/无基站/偏远农田/免订阅星基差分/一体机快装」差异化痛点词，避免与 F200 内部抬价。",
+        }
     if "c1" in low:
         return {
             "account_id": "3699224299",

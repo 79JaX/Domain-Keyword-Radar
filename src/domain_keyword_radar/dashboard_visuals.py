@@ -55,6 +55,36 @@ def _load_asset_data_uri(filename: str) -> str:
 def get_product_visual(product_name: str) -> dict[str, str]:
     """Return product hero image data URI, tagline, badge, and accent colors."""
     low = (product_name or "").lower()
+    if "f200" in low and "max" in low:
+        return {
+            "image_uri": _load_asset_data_uri("svea_f200_max.jpg"),
+            "scene_uri": "",
+            "category": "精准农业 · 旗舰大屏自动转向系统",
+            "tagline": "配备 12.1 寸全新大屏终端、全配件/ISOBUS 集成与 ±2.5cm 高精度，面向大型农场与高配拖拉机改装升级。",
+            "accent_from": "#0f766e",
+            "accent_to": "#0ea5e9",
+            "image_fit": "cover",
+        }
+    if "f200" in low:
+        return {
+            "image_uri": _load_asset_data_uri("svea_f200.jpg"),
+            "scene_uri": "",
+            "category": "精准农业 · 主力通用自动转向系统",
+            "tagline": "±2.5cm 厘米级 GPS 精准作业、简化安装与直觉操控，承接全球主流拖拉机自动导航主力拉新需求。",
+            "accent_from": "#059669",
+            "accent_to": "#10b981",
+            "image_fit": "cover",
+        }
+    if "f100c" in low or "rts" in low:
+        return {
+            "image_uri": _load_asset_data_uri("svea_f100c_rts.jpg"),
+            "scene_uri": "",
+            "category": "精准农业 · 无网络/无基站星基差分一体机",
+            "tagline": "无需蜂窝网络与地面基站即可实现厘米级自动转向，一体机极速安装，直击偏远无信号农田核心痛点。",
+            "accent_from": "#0284c7",
+            "accent_to": "#4f46e5",
+            "image_fit": "cover",
+        }
     if "c1" in low:
         return {
             "image_uri": _load_asset_data_uri("trion_c1_alt.webp"),

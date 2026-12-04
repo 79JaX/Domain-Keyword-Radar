@@ -121,6 +121,8 @@ def _classify_channel(item: dict[str, Any]) -> str:
 
 def _product_tokens(product_name: str) -> tuple[str, ...]:
     low = (product_name or "").lower()
+    if "f200" in low or "f100" in low or "rts" in low or "auto steer" in low:
+        return ("f200", "f100", "rts", "auto steer", "autosteer", "precision agriculture", "guidance", "sveaverken")
     if "c1" in low or "v4e" in low or "trion" in low:
         return ("trion", "lidar", "v4e", "c1", "p1", "p2", "s1", "s2", "t1", "scanner")
     if "creative" in low or "portal" in low:
