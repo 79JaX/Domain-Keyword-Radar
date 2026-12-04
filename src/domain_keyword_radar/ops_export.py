@@ -121,9 +121,12 @@ BAD_INTENT_TOKENS = (
     "homemade",
     "open source",
     "svea agri",
+    "svea verken",
     " ab",
     " global",
     "logo",
+    "cheap ",
+    "cheapest",
 )
 
 TOO_BROAD_EXACT = {
