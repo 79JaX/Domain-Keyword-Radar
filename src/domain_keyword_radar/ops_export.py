@@ -71,6 +71,16 @@ COMPETITOR_BRAND_TOKENS = (
     "fjdynamics",
     "fj dynamics",
     "agras",
+    "agricision",
+    "ontrak",
+    "myacuc",
+    "glandnav",
+    "reichardt",
+    "reichhardt",
+    "ez steer",
+    "hd408",
+    "pro 700",
+    "agopengps",
 )
 
 BAD_INTENT_TOKENS = (
@@ -107,7 +117,29 @@ BAD_INTENT_TOKENS = (
     " ltd",
     "agriculture technology",
     "farming technology",
+    "diy",
+    "homemade",
+    "open source",
+    "svea agri",
+    " ab",
+    " global",
+    "logo",
 )
+
+TOO_BROAD_EXACT = {
+    "ag gps",
+    "gps guidance",
+    "gps guidance system",
+    "gps guidance systems",
+    "auto steer",
+    "auto steer system",
+    "auto steer systems",
+    "auto steering",
+    "auto steering system",
+    "guidance system",
+    "guidance systems",
+    "tractor gps",
+}
 
 HARDWARE_RELEVANCE_TOKENS = (
     "steer",
@@ -146,6 +178,8 @@ FOREIGN_ONLY_TOKENS_FOR_EN = (
     "polska",
     "uydu",
     "para ",
+    "agricola",
+    "precio",
     "preis",
     "prezzo",
     "fiyat",
@@ -156,6 +190,19 @@ FOREIGN_ONLY_TOKENS_FOR_EN = (
     "ireland",
     "mexico",
 )
+
+
+def _canonical_variant_stem(norm: str) -> str:
+    """Collapse plural/hyphen/spacing close variants so one ad group never bloats with duplicates."""
+    s = norm.replace("-", " ")
+    s = re.sub(r"\bauto\s+steering\b", "autosteer", s)
+    s = re.sub(r"\bauto\s+steer\b", "autosteer", s)
+    s = re.sub(r"\btractors\b", "tractor", s)
+    s = re.sub(r"\bsystems\b", "system", s)
+    s = re.sub(r"\bkits\b", "kit", s)
+    s = re.sub(r"\bfor\s+farm\s+tractor\b", "for tractor", s)
+    tokens = [t for t in s.split() if t not in ("for", "on", "a", "the", "of")]
+    return " ".join(sorted(tokens))
 
 
 def _passes_geo_language_gate(norm: str, target_gl: str) -> bool:
@@ -421,12 +468,16 @@ def export_ops_csv_pack(
             continue
         if _contains_any(norm, BAD_INTENT_TOKENS) or _contains_any(norm, COMPETITOR_BRAND_TOKENS):
             continue
+        if norm in TOO_BROAD_EXACT:
+            continue
         if any(p in norm for p in cross_model_negs) or any(p in norm for p in neg_patterns):
             continue
         if not _passes_geo_language_gate(norm, norm_gl):
             continue
         is_brand_term = _is_brand_keyword(norm, brand_tokens)
         if not is_brand_term and not _contains_any(norm, HARDWARE_RELEVANCE_TOKENS):
+            continue
+        if not is_brand_term and not _contains_any(norm, ("tractor", "farm", "agricultur", "rtk", "isobus", "spraying", "traktor", "tracteur", "ciągnik")):
             continue
         candidates[norm] = {
             "text": rec.get("keyword") or rec.get("search_term") or norm,
@@ -453,10 +504,20 @@ def export_ops_csv_pack(
         for norm, c in candidates.items()
     ]
     rec_rows.sort(key=lambda r: r["_sort_key"])
-    brand_cap = max(8, min(12, max_keywords // 3))
+    # Deduplicate close variants (e.g., auto steer for tractor vs autosteer for tractors)
+    deduped: list[dict[str, Any]] = []
+    seen_stems: set[tuple[str, str]] = set()
+    for r in rec_rows:
+        stem_key = (r["ad_group"], _canonical_variant_stem(_norm_kw(r["keyword"])))
+        if stem_key in seen_stems:
+            continue
+        seen_stems.add(stem_key)
+        deduped.append(r)
+
+    brand_cap = max(8, min(10, max_keywords // 3))
     prod_cap = max(1, max_keywords - brand_cap)
-    brand_rows = [r for r in rec_rows if r["ad_group"] == "Brand"][:brand_cap]
-    prod_rows = [r for r in rec_rows if r["ad_group"] == "Product"][:prod_cap]
+    brand_rows = [r for r in deduped if r["ad_group"] == "Brand"][:brand_cap]
+    prod_rows = [r for r in deduped if r["ad_group"] == "Product"][:prod_cap]
     rec_rows = brand_rows + prod_rows
 
     # Output directory
